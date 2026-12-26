@@ -1,0 +1,871 @@
+const $ = (sel) => document.querySelector(sel);
+const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+
+const I18N = {
+  ru: {
+    'login.subtitle': 'Лёгкий Rust-шлюз к торрент-трекерам',
+    'login.username': 'Логин',
+    'login.password': 'Пароль',
+    'login.submit': 'Войти',
+    'login.protectionHint': 'Защита от перебора паролей и CSRF активны.',
+    'tabs.search': 'Поиск',
+    'tabs.trackers': 'Трекеры',
+    'tabs.clients': 'API и клиенты',
+    'tabs.system': 'Система и безопасность',
+    'actions.clearCache': 'Сбросить кэш',
+    'actions.logout': 'Выйти',
+    'actions.copy': 'Копировать',
+    'actions.cancel': 'Отмена',
+    'actions.save': 'Сохранить',
+    'actions.delete': 'Удалить',
+    'actions.reveal': 'Показать',
+    'actions.hide': 'Скрыть',
+    'actions.configure': 'Настроить',
+    'actions.test': 'Тест',
+    'actions.testing': 'Тест...',
+    'actions.relogin': 'Перелогин',
+    'actions.topic': 'Топик ↗',
+    'search.placeholder': 'Например: Harry Potter 2026 или Гарри Поттер 2026',
+    'search.imdbPlaceholder': 'IMDb ID (tt...)',
+    'search.bypassCache': 'Без кэша',
+    'search.submit': 'Найти',
+    'search.searching': 'Ищем...',
+    'search.empty': 'Введите запрос, чтобы проверить поиск и фильтрацию по всем включённым трекерам.',
+    'search.noResults': 'По выбранным фильтрам ничего не найдено.',
+    'search.fromCache': 'Из кэша',
+    'search.live': 'Живой поиск',
+    'search.shown': 'Показано',
+    'search.of': 'из',
+    'search.seeders': 'Сиды',
+    'search.season': 'Сезон',
+    'search.ep': 'Серии',
+    'search.subtitles': 'Субтитры',
+    'search.updated': 'Обновляется',
+    'filters.quality': 'Качество',
+    'filters.hdr': 'HDR / Цвет',
+    'filters.audio': 'Озвучка',
+    'filters.audioRu': 'Русская (RU)',
+    'filters.audioDub': 'Дубляж (DUB)',
+    'filters.audioMvo': 'Многоголосая (MVO)',
+    'filters.audioDvo': 'Двухголосая (DVO)',
+    'filters.audioOrig': 'Оригинал (ENG)',
+    'filters.studio': 'Студия',
+    'filters.studioPlaceholder': 'LostFilm, Movie Dubbing...',
+    'filters.tracker': 'Трекер',
+    'filters.allTrackers': 'Все включённые',
+    'filters.sort': 'Сортировка',
+    'filters.sortSeeders': 'По сидам',
+    'filters.sortSize': 'По размеру ↓',
+    'filters.sortSizeAsc': 'По размеру ↑',
+    'filters.sortDate': 'По дате',
+    'filters.minSeeders': 'Мин. сидов',
+    'filters.subtitles': 'С субтитрами',
+    'filters.onlyVideo': 'Только видео',
+    'filters.any': 'Любое',
+    'trackers.title': 'Трекеры',
+    'trackers.refresh': 'Обновить статус',
+    'trackers.status': 'Статус',
+    'trackers.enabled': 'Включён',
+    'trackers.disabled': 'Выключен',
+    'trackers.auth': 'Авторизация',
+    'trackers.authSession': 'есть сессия',
+    'trackers.authRequired': 'требуется',
+    'trackers.authPublic': 'публичный',
+    'trackers.mirror': 'Зеркало',
+    'trackers.proxy': 'Прокси',
+    'trackers.direct': 'напрямую',
+    'trackers.latency': 'Задержка',
+    'trackers.tlsDisabled': 'TLS-проверка отключена',
+    'health.ok': 'Работает',
+    'health.degraded': 'Ошибки',
+    'health.circuit_open': 'Пауза (CB)',
+    'health.disabled': 'Выключен',
+    'health.unknown': 'Не проверен',
+    'clients.anisyncTitle': 'AniSync (Prowlarr API)',
+    'clients.anisyncDesc': 'Drop-in замена Prowlarr (поддерживает ?includeMetadata=true):',
+    'clients.nativeTitle': 'TWS Native API v1',
+    'clients.nativeDesc': 'Структурированный поиск с фильтрами качества, HDR, озвучек и студий:',
+    'clients.torznabTitle': 'Sonarr / Radarr (Torznab)',
+    'clients.torznabDesc': 'Агрегированный Torznab XML для *arr и qBittorrent:',
+    'clients.newKeyTitle': 'Новый API-ключ создан',
+    'clients.newKeyHint': 'Сохраните ключ сейчас. В хранилище он зашифрован AES-256-GCM и скрыт по умолчанию.',
+    'clients.apiKeysTitle': 'API-ключи',
+    'clients.keyNamePlaceholder': 'Название ключа (напр. AniSync)',
+    'clients.createKey': 'Создать ключ',
+    'clients.created': 'Создан',
+    'clients.lastUsed': 'Использован',
+    'clients.neverUsed': 'ещё не использовался',
+    'security.title': 'Состояние безопасности',
+    'security.revokeAll': 'Завершить все сессии',
+    'security.openDetails': 'Подробнее',
+    'security.bannerRisk': 'Обнаружены критические настройки безопасности (слабый пароль или ключ шифрования по умолчанию).',
+    'security.grade.good': 'Защищено',
+    'security.grade.warn': 'Есть рекомендации',
+    'security.grade.risk': 'Требует внимания',
+    'security.check.csrf': 'CSRF-защита',
+    'security.check.rateLimit': 'Лимит входа (5 / 15м)',
+    'security.check.encrypted': 'Шифрование AES-256-GCM',
+    'security.check.cookies': 'Защищённые cookie (HTTPS)',
+    'security.check.sessions': 'Активных сессий',
+    'security.warn.weak_admin_password': 'Используется слабый или стандартный пароль администратора. Задайте стойкий TWS_ADMIN_PASSWORD (≥ 12 символов).',
+    'security.warn.default_master_key': 'Используется стандартный TWS_MASTER_KEY. Сгенерируйте уникальный 32-байтный ключ для шифрования секретов.',
+    'security.warn.insecure_http_transport': 'Панель открыта по HTTP без TLS. В production разместите сервис за HTTPS-прокси и включите TWS_COOKIE_SECURE=true.',
+    'security.warn.tracker_insecure_tls': 'На одном из трекеров отключена проверка TLS-сертификата (allow_insecure_tls).',
+    'security.noWarnings': 'Критичных замечаний безопасности не обнаружено.',
+    'sys.version': 'Версия',
+    'sys.trackers': 'Трекеры',
+    'sys.cacheEntries': 'Записей в кэше',
+    'sys.cacheTtl': 'TTL кэша',
+    'sys.sec': 'с',
+    'sys.ms': 'мс',
+    'logs.title': 'Журнал событий и аудита',
+    'logs.filterAll': 'Все события',
+    'logs.filterSecurity': 'Безопасность',
+    'logs.filterErrors': 'Предупреждения и ошибки',
+    'logs.refresh': 'Обновить',
+    'logs.empty': 'Событий пока нет',
+    'logLevel.info': 'Инфо',
+    'logLevel.warn': 'Внимание',
+    'logLevel.error': 'Ошибка',
+    'logTarget.security': 'Безопасность',
+    'logTarget.cache': 'Кэш',
+    'logTarget.system': 'Система',
+    'modal.title': 'Настройка трекера',
+    'modal.enabled': 'Включён',
+    'modal.mirrors': 'Зеркала (по одному URL в строке; локальные IP запрещены)',
+    'modal.proxy': 'Прокси (HTTP/SOCKS5, опционально)',
+    'modal.insecureTls': 'Игнорировать ошибки SSL-сертификата (для трекеров с истёкшим TLS)',
+    'modal.timeout': 'Таймаут (сек)',
+    'modal.rpm': 'Лимит запросов / мин',
+    'modal.username': 'Логин (для приватных)',
+    'modal.password': 'Новый пароль (пусто — не менять)',
+    'modal.cookie': 'Ручной Cookie (напр. bb_session=... для RuTracker)',
+    'modal.cookiePlaceholder': 'Оставьте пустым, чтобы не менять',
+    'toast.copied': 'Скопировано в буфер обмена',
+    'toast.cacheCleared': 'Кэш очищен',
+    'toast.trackerSaved': 'Настройки трекера сохранены',
+    'toast.keyCreated': 'API-ключ создан',
+    'toast.keyDeleted': 'API-ключ удалён',
+    'toast.sessionsRevoked': 'Все сессии завершены',
+    'toast.testOk': 'OK: найдено {count} раздач ({ms} мс)',
+    'toast.testErr': 'Ошибка теста: {err}',
+    'toast.reloginOk': 'Сессия обновлена ({mirror})',
+  },
+  en: {
+    'login.subtitle': 'Lightweight Rust torrent tracker gateway',
+    'login.username': 'Username',
+    'login.password': 'Password',
+    'login.submit': 'Sign in',
+    'login.protectionHint': 'Brute-force rate limiting and CSRF protection are active.',
+    'tabs.search': 'Search',
+    'tabs.trackers': 'Trackers',
+    'tabs.clients': 'API & Clients',
+    'tabs.system': 'System & Security',
+    'actions.clearCache': 'Clear cache',
+    'actions.logout': 'Sign out',
+    'actions.copy': 'Copy',
+    'actions.cancel': 'Cancel',
+    'actions.save': 'Save',
+    'actions.delete': 'Delete',
+    'actions.reveal': 'Reveal',
+    'actions.hide': 'Hide',
+    'actions.configure': 'Configure',
+    'actions.test': 'Test',
+    'actions.testing': 'Testing...',
+    'actions.relogin': 'Relogin',
+    'actions.topic': 'Topic ↗',
+    'search.placeholder': 'e.g. Harry Potter 2026',
+    'search.imdbPlaceholder': 'IMDb ID (tt...)',
+    'search.bypassCache': 'Bypass cache',
+    'search.submit': 'Search',
+    'search.searching': 'Searching...',
+    'search.empty': 'Enter a query to search and filter across all enabled trackers.',
+    'search.noResults': 'No releases match the selected filters.',
+    'search.fromCache': 'Cached',
+    'search.live': 'Live search',
+    'search.shown': 'Shown',
+    'search.of': 'of',
+    'search.seeders': 'Seeders',
+    'search.season': 'Season',
+    'search.ep': 'Ep',
+    'search.subtitles': 'Subtitles',
+    'search.updated': 'Updating',
+    'filters.quality': 'Quality',
+    'filters.hdr': 'HDR / Color',
+    'filters.audio': 'Audio',
+    'filters.audioRu': 'Russian (RU)',
+    'filters.audioDub': 'Dubbed (DUB)',
+    'filters.audioMvo': 'Multi-voice (MVO)',
+    'filters.audioDvo': 'Dual-voice (DVO)',
+    'filters.audioOrig': 'Original (ENG)',
+    'filters.studio': 'Studio',
+    'filters.studioPlaceholder': 'LostFilm, Movie Dubbing...',
+    'filters.tracker': 'Tracker',
+    'filters.allTrackers': 'All enabled',
+    'filters.sort': 'Sort by',
+    'filters.sortSeeders': 'Seeders',
+    'filters.sortSize': 'Size ↓',
+    'filters.sortSizeAsc': 'Size ↑',
+    'filters.sortDate': 'Date',
+    'filters.minSeeders': 'Min seeders',
+    'filters.subtitles': 'Has subtitles',
+    'filters.onlyVideo': 'Video only',
+    'filters.any': 'Any',
+    'trackers.title': 'Trackers',
+    'trackers.refresh': 'Refresh status',
+    'trackers.status': 'Status',
+    'trackers.enabled': 'Enabled',
+    'trackers.disabled': 'Disabled',
+    'trackers.auth': 'Auth',
+    'trackers.authSession': 'session active',
+    'trackers.authRequired': 'required',
+    'trackers.authPublic': 'public',
+    'trackers.mirror': 'Mirror',
+    'trackers.proxy': 'Proxy',
+    'trackers.direct': 'direct',
+    'trackers.latency': 'Latency',
+    'trackers.tlsDisabled': 'TLS verification disabled',
+    'health.ok': 'Healthy',
+    'health.degraded': 'Degraded',
+    'health.circuit_open': 'Circuit Open',
+    'health.disabled': 'Disabled',
+    'health.unknown': 'Not tested',
+    'clients.anisyncTitle': 'AniSync (Prowlarr API)',
+    'clients.anisyncDesc': 'Drop-in Prowlarr replacement (supports ?includeMetadata=true):',
+    'clients.nativeTitle': 'TWS Native API v1',
+    'clients.nativeDesc': 'Structured search with quality, HDR, audio and studio filters:',
+    'clients.torznabTitle': 'Sonarr / Radarr (Torznab)',
+    'clients.torznabDesc': 'Aggregated Torznab XML for *arr apps and qBittorrent:',
+    'clients.newKeyTitle': 'New API key created',
+    'clients.newKeyHint': 'Copy this key now. It is encrypted with AES-256-GCM at rest and masked by default.',
+    'clients.apiKeysTitle': 'API Keys',
+    'clients.keyNamePlaceholder': 'Key name (e.g. AniSync)',
+    'clients.createKey': 'Create key',
+    'clients.created': 'Created',
+    'clients.lastUsed': 'Last used',
+    'clients.neverUsed': 'never',
+    'security.title': 'Security Posture',
+    'security.revokeAll': 'Revoke all sessions',
+    'security.openDetails': 'Details',
+    'security.bannerRisk': 'Critical security configuration detected (weak admin password or default master key).',
+    'security.grade.good': 'Good',
+    'security.grade.warn': 'Recommendations',
+    'security.grade.risk': 'Action needed',
+    'security.check.csrf': 'CSRF Protection',
+    'security.check.rateLimit': 'Login Rate Limit (5 / 15m)',
+    'security.check.encrypted': 'AES-256-GCM Secrets',
+    'security.check.cookies': 'Secure Cookies',
+    'security.check.sessions': 'Active sessions',
+    'security.warn.weak_admin_password': 'Default or weak admin password is in use. Set a strong TWS_ADMIN_PASSWORD (≥ 12 chars).',
+    'security.warn.default_master_key': 'Default TWS_MASTER_KEY is in use. Generate a unique 32-byte encryption key.',
+    'security.warn.insecure_http_transport': 'Admin panel is served over HTTP. Put behind HTTPS and enable TWS_COOKIE_SECURE=true in production.',
+    'security.warn.tracker_insecure_tls': 'One or more enabled trackers have TLS verification disabled (allow_insecure_tls).',
+    'security.noWarnings': 'No critical security warnings.',
+    'sys.version': 'Version',
+    'sys.trackers': 'Trackers',
+    'sys.cacheEntries': 'Cache entries',
+    'sys.cacheTtl': 'Cache TTL',
+    'sys.sec': 's',
+    'sys.ms': 'ms',
+    'logs.title': 'Audit & Event Logs',
+    'logs.filterAll': 'All events',
+    'logs.filterSecurity': 'Security only',
+    'logs.filterErrors': 'Warnings & errors',
+    'logs.refresh': 'Refresh',
+    'logs.empty': 'No events yet',
+    'logLevel.info': 'Info',
+    'logLevel.warn': 'Warn',
+    'logLevel.error': 'Error',
+    'logTarget.security': 'Security',
+    'logTarget.cache': 'Cache',
+    'logTarget.system': 'System',
+    'modal.title': 'Tracker settings',
+    'modal.enabled': 'Enabled',
+    'modal.mirrors': 'Mirrors (one URL per line; local IPs blocked)',
+    'modal.proxy': 'Proxy (HTTP/SOCKS5, optional)',
+    'modal.insecureTls': 'Ignore SSL certificate errors (for trackers with expired TLS)',
+    'modal.timeout': 'Timeout (sec)',
+    'modal.rpm': 'Rate limit / min',
+    'modal.username': 'Username (private trackers)',
+    'modal.password': 'New password (leave empty to keep)',
+    'modal.cookie': 'Manual Cookie (e.g. bb_session=... for RuTracker)',
+    'modal.cookiePlaceholder': 'Leave empty to keep current',
+    'toast.copied': 'Copied to clipboard',
+    'toast.cacheCleared': 'Cache cleared',
+    'toast.trackerSaved': 'Tracker settings saved',
+    'toast.keyCreated': 'API key created',
+    'toast.keyDeleted': 'API key deleted',
+    'toast.sessionsRevoked': 'All sessions revoked',
+    'toast.testOk': 'OK: {count} releases found ({ms} ms)',
+    'toast.testErr': 'Test failed: {err}',
+    'toast.reloginOk': 'Session refreshed ({mirror})',
+  },
+};
+
+let lang = localStorage.getItem('tws_lang') === 'en' ? 'en' : 'ru';
+
+function t(key, vars = {}) {
+  let str = I18N[lang]?.[key] ?? I18N.ru[key] ?? key;
+  Object.entries(vars).forEach(([k, v]) => {
+    str = str.replace(`{${k}}`, String(v));
+  });
+  return str;
+}
+
+function applyI18n() {
+  document.documentElement.lang = lang;
+  $$('[data-i18n]').forEach((el) => {
+    el.textContent = t(el.dataset.i18n);
+  });
+  $$('[data-i18n-placeholder]').forEach((el) => {
+    el.placeholder = t(el.dataset.i18nPlaceholder);
+  });
+  $$('.lang-btn').forEach((b) => b.classList.toggle('active', b.dataset.lang === lang));
+  if (state.overview) {
+    renderTrackers();
+    renderClients();
+    renderSystem(state.overview, state.logs);
+    if (state.lastSearch) renderSearchOutcome(state.lastSearch);
+  }
+}
+
+let state = {
+  csrfToken: null,
+  overview: null,
+  trackers: [],
+  apiKeys: [],
+  revealedKeys: {},
+  logs: [],
+  lastSearch: null,
+};
+
+function toast(msg) {
+  const el = $('#toast');
+  el.textContent = msg;
+  el.classList.remove('hidden');
+  clearTimeout(window.__toastTimer);
+  window.__toastTimer = setTimeout(() => el.classList.add('hidden'), 3000);
+}
+
+function fmtBytes(bytes) {
+  if (!bytes) return '—';
+  const units = lang === 'ru' ? ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'] : ['B', 'KB', 'MB', 'GB', 'TB'];
+  let n = bytes, i = 0;
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+  return `${n.toFixed(i >= 3 ? 2 : 1)} ${units[i]}`;
+}
+
+function esc(s) {
+  return String(s ?? '')
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+async function api(path, opts = {}) {
+  const method = (opts.method || 'GET').toUpperCase();
+  const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
+  if (state.csrfToken && ['POST', 'PATCH', 'PUT', 'DELETE'].includes(method)) {
+    headers['X-CSRF-Token'] = state.csrfToken;
+  }
+  const res = await fetch(path, { credentials: 'include', ...opts, headers });
+  if (res.status === 401 && path !== '/api/admin/login') {
+    showLogin();
+    throw new Error('Unauthorized');
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+
+function showLogin() {
+  $('#app-view').classList.add('hidden');
+  $('#login-view').classList.remove('hidden');
+}
+
+function showApp() {
+  $('#login-view').classList.add('hidden');
+  $('#app-view').classList.remove('hidden');
+}
+
+function switchTab(tabName) {
+  $$('.tab').forEach((el) => el.classList.toggle('active', el.dataset.tab === tabName));
+  $$('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === `tab-${tabName}`));
+}
+
+async function loadAll() {
+  const [overview, apiKeys, logs] = await Promise.all([
+    api('/api/admin/overview'),
+    api('/api/admin/api-keys'),
+    api('/api/admin/logs?limit=120'),
+  ]);
+  state.overview = overview;
+  state.trackers = overview.trackers || [];
+  state.apiKeys = apiKeys || [];
+  state.logs = logs || [];
+  $('#app-version').textContent = `v${overview.version}`;
+  populateTrackerFilter();
+  renderSecurityBanner(overview.security);
+  renderTrackers();
+  renderClients();
+  renderSystem(overview, state.logs);
+}
+
+function populateTrackerFilter() {
+  const sel = $('#f-tracker');
+  const current = sel.value;
+  sel.innerHTML = `<option value="">${esc(t('filters.allTrackers'))}</option>` +
+    state.trackers.map((tr) => `<option value="${esc(tr.slug)}">#${tr.id} ${esc(tr.name)}${tr.enabled ? '' : ` (${t('trackers.disabled')})`}</option>`).join('');
+  sel.value = current;
+}
+
+function renderSecurityBanner(sec) {
+  const banner = $('#security-banner');
+  if (!sec || sec.grade !== 'risk') {
+    banner.classList.add('hidden');
+    return;
+  }
+  $('#security-banner-text').textContent = t('security.bannerRisk');
+  banner.classList.remove('hidden');
+}
+
+function renderTrackers() {
+  const countEl = $('#trackers-count');
+  if (countEl) countEl.textContent = String(state.trackers.length);
+  const grid = $('#trackers-grid');
+  grid.innerHTML = state.trackers.map((tr) => {
+    const st = tr.health?.status || 'unknown';
+    const cls = st === 'ok' ? 'ok' : st === 'degraded' || st === 'circuit_open' ? 'err' : 'muted-badge';
+    const latency = tr.health?.last_latency_ms != null ? `${tr.health.last_latency_ms} ${t('sys.ms')}` : '—';
+    const authText = tr.requires_auth
+      ? (tr.has_session || tr.has_cookie ? t('trackers.authSession') : t('trackers.authRequired'))
+      : t('trackers.authPublic');
+    const tlsHint = tr.allow_insecure_tls ? ` · ${t('trackers.tlsDisabled')}` : '';
+    return `
+      <div class="card tracker-card">
+        <div class="tracker-head">
+          <strong>#${tr.id} ${esc(tr.name)}</strong>
+          <span class="badge ${cls}">${esc(t(`health.${st}`))}</span>
+        </div>
+        <div class="tracker-meta">
+          <div>${t('trackers.status')}: <b>${tr.enabled ? t('trackers.enabled') : t('trackers.disabled')}</b> · ${t('trackers.auth')}: ${authText}</div>
+          <div>${t('trackers.mirror')}: ${esc(tr.mirrors?.[0] || '—')} (${tr.mirrors?.length || 0})${tlsHint}</div>
+          <div>${t('trackers.proxy')}: ${esc(tr.proxy_url || t('trackers.direct'))} · ${t('trackers.latency')}: ${latency}</div>
+          ${tr.health?.last_error ? `<div class="error">${esc(tr.health.last_error)}</div>` : ''}
+        </div>
+        <div class="tracker-actions">
+          <button class="btn btn-secondary" data-edit="${tr.id}" type="button">${t('actions.configure')}</button>
+          <button class="btn btn-secondary" data-test="${tr.id}" type="button">${t('actions.test')}</button>
+          ${tr.requires_auth ? `<button class="btn btn-ghost" data-relogin="${tr.id}" type="button">${t('actions.relogin')}</button>` : ''}
+        </div>
+      </div>`;
+  }).join('');
+
+  $$('[data-edit]').forEach((b) => b.onclick = () => openEditModal(Number(b.dataset.edit)));
+  $$('[data-test]').forEach((b) => b.onclick = () => testTracker(Number(b.dataset.test), b));
+  $$('[data-relogin]').forEach((b) => b.onclick = () => reloginTracker(Number(b.dataset.relogin), b));
+}
+
+function openEditModal(id) {
+  const tr = state.trackers.find((x) => x.id === id);
+  if (!tr) return;
+  $('#modal-tracker-title').textContent = `${t('modal.title')} · ${tr.name}`;
+  $('#edit-id').value = tr.id;
+  $('#edit-enabled').checked = Boolean(tr.enabled);
+  $('#edit-mirrors').value = (tr.mirrors || []).join('\n');
+  $('#edit-proxy').value = tr.proxy_url || '';
+  $('#edit-insecure-tls').checked = Boolean(tr.allow_insecure_tls);
+  $('#edit-timeout').value = tr.timeout_secs || 12;
+  $('#edit-rpm').value = tr.rate_limit_per_min || 25;
+  $('#edit-username').value = tr.username || '';
+  $('#edit-password').value = '';
+  $('#edit-cookie').value = '';
+  $('#tracker-modal').showModal();
+}
+
+async function testTracker(id, btn) {
+  btn.disabled = true;
+  btn.textContent = t('actions.testing');
+  try {
+    const res = await api(`/api/admin/trackers/${id}/test`, { method: 'POST' });
+    toast(res.ok
+      ? t('toast.testOk', { count: res.sampleCount, ms: res.diagnostic?.latency_ms ?? 0 })
+      : t('toast.testErr', { err: res.diagnostic?.error || 'fail' }));
+    await loadAll();
+  } catch (e) {
+    toast(t('toast.testErr', { err: e.message }));
+  } finally {
+    btn.disabled = false;
+    btn.textContent = t('actions.test');
+  }
+}
+
+async function reloginTracker(id, btn) {
+  btn.disabled = true;
+  try {
+    const res = await api(`/api/admin/trackers/${id}/relogin`, { method: 'POST' });
+    toast(res.ok ? t('toast.reloginOk', { mirror: res.mirror }) : res.error);
+    await loadAll();
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function renderClients() {
+  const base = state.overview?.baseUrl || window.location.origin;
+  const firstRevealed = state.apiKeys.map((k) => state.revealedKeys[k.id]).find(Boolean);
+  const keyPlaceholder = firstRevealed || '<API_KEY>';
+  $('#snippet-anisync').textContent = `PROWLARR_URL=${base}\nPROWLARR_API_KEY=${keyPlaceholder}`;
+  $('#snippet-native').textContent = `curl -H "X-Api-Key: ${keyPlaceholder}" \\\n  "${base}/api/tws/v1/search?q=Harry+Potter+2026&quality=2160p,1080p&audio=ru&only_video=true&sort=seeders"`;
+  $('#snippet-torznab').textContent = `URL: ${base}/torznab/all/api\nAPI Key: ${keyPlaceholder}\n\n# Single tracker (RuTor #1):\n${base}/torznab/1/api`;
+
+  const locale = lang === 'ru' ? 'ru-RU' : 'en-US';
+  $('#apikeys-list').innerHTML = state.apiKeys.map((k) => {
+    const revealed = state.revealedKeys[k.id];
+    const displayKey = revealed || k.maskedKey;
+    const scopesHtml = (k.scopes || []).map((s) => `<span class="badge muted-badge">${esc(s)}</span>`).join('');
+    const lastUsed = k.lastUsedAt ? new Date(k.lastUsedAt).toLocaleString(locale) : t('clients.neverUsed');
+    return `
+      <div class="release-card">
+        <div class="release-main">
+          <div class="release-title">${esc(k.name)}</div>
+          <div class="release-chips">${scopesHtml}</div>
+          <div class="release-meta">
+            <code>${esc(displayKey)}</code>
+            <span>${t('clients.created')}: ${new Date(k.createdAt).toLocaleString(locale)}</span>
+            <span>${t('clients.lastUsed')}: ${lastUsed}</span>
+          </div>
+        </div>
+        <div class="release-actions">
+          <button class="btn btn-secondary btn-sm" data-reveal-key="${esc(k.id)}" type="button">${revealed ? t('actions.hide') : t('actions.reveal')}</button>
+          ${revealed ? `<button class="btn btn-secondary btn-sm" data-copy-raw="${esc(revealed)}" type="button">${t('actions.copy')}</button>` : ''}
+          <button class="btn btn-danger btn-sm" data-del-key="${esc(k.id)}" type="button">${t('actions.delete')}</button>
+        </div>
+      </div>`;
+  }).join('');
+
+  $$('[data-reveal-key]').forEach((b) => b.onclick = async () => {
+    const id = b.dataset.revealKey;
+    if (state.revealedKeys[id]) {
+      delete state.revealedKeys[id];
+      renderClients();
+      return;
+    }
+    try {
+      const res = await api(`/api/admin/api-keys/${id}/reveal`, { method: 'POST' });
+      state.revealedKeys[id] = res.key;
+      renderClients();
+    } catch (e) {
+      toast(e.message);
+    }
+  });
+  $$('[data-copy-raw]').forEach((b) => b.onclick = () => {
+    navigator.clipboard.writeText(b.dataset.copyRaw);
+    toast(t('toast.copied'));
+  });
+  $$('[data-del-key]').forEach((b) => b.onclick = async () => {
+    await api(`/api/admin/api-keys/${b.dataset.delKey}`, { method: 'DELETE' });
+    delete state.revealedKeys[b.dataset.delKey];
+    toast(t('toast.keyDeleted'));
+    await loadAll();
+  });
+}
+
+function renderSystem(overview, logs) {
+  const enabledCount = state.trackers.filter((tr) => tr.enabled).length;
+  $('#sys-stats').innerHTML = `
+    <div class="card"><div class="muted">${t('sys.version')}</div><div class="stat-val">v${esc(overview.version)}</div></div>
+    <div class="card"><div class="muted">${t('sys.trackers')}</div><div class="stat-val">${enabledCount} / ${state.trackers.length}</div></div>
+    <div class="card"><div class="muted">${t('sys.cacheEntries')}</div><div class="stat-val">${overview.cacheEntries}</div></div>
+    <div class="card"><div class="muted">${t('sys.cacheTtl')}</div><div class="stat-val">${overview.cacheTtlSecs} ${t('sys.sec')}</div></div>
+  `;
+
+  const sec = overview.security || {};
+  const gradeCls = sec.grade === 'good' ? 'ok' : sec.grade === 'warn' ? 'warn' : 'err';
+  const warnings = sec.warnings || [];
+  $('#security-posture').innerHTML = `
+    <div class="posture-checks">
+      <span class="badge ${gradeCls}">${t(`security.grade.${sec.grade || 'warn'}`)}</span>
+      <span class="badge ok">✓ ${t('security.check.csrf')}</span>
+      <span class="badge ok">✓ ${t('security.check.rateLimit')}</span>
+      <span class="badge ok">✓ ${t('security.check.encrypted')}</span>
+      <span class="badge ${sec.secureCookies ? 'ok' : 'warn'}">${sec.secureCookies ? '✓' : '!'} ${t('security.check.cookies')}</span>
+      <span class="badge muted-badge">${t('security.check.sessions')}: ${sec.activeSessions ?? 1}</span>
+    </div>
+    <div class="posture-warnings">
+      ${warnings.length
+        ? warnings.map((w) => `<div class="warn-item ${esc(w.severity)}"><span>${esc(t(`security.warn.${w.code}`))}</span></div>`).join('')
+        : `<div class="muted">${t('security.noWarnings')}</div>`}
+    </div>
+  `;
+
+  const filter = $('#logs-filter')?.value || 'all';
+  const filteredLogs = (logs || []).filter((l) => {
+    if (filter === 'security') return l.target === 'security';
+    if (filter === 'errors') return l.level === 'warn' || l.level === 'error';
+    return true;
+  });
+  const locale = lang === 'ru' ? 'ru-RU' : 'en-US';
+  $('#logs-list').innerHTML = filteredLogs.length
+    ? filteredLogs.map((l) => {
+      const lvlLabel = I18N[lang]?.[`logLevel.${l.level}`] || l.level;
+      const targetLabel = I18N[lang]?.[`logTarget.${l.target}`] || l.target;
+      const msgText = localizeLogMessage(l.message);
+      return `
+      <div class="log-row">
+        <span class="muted">${new Date(l.timestamp).toLocaleTimeString(locale)}</span>
+        <span class="badge ${l.level === 'error' ? 'err' : l.level === 'warn' ? 'warn' : 'ok'}">${esc(lvlLabel)}</span>
+        <strong>${esc(targetLabel)}</strong>
+        <span>${esc(msgText)}</span>
+      </div>`;
+    }).join('')
+    : `<div class="empty-state">${t('logs.empty')}</div>`;
+}
+
+function localizeLogMessage(msg) {
+  if (lang !== 'ru' || !msg) return msg;
+  let m;
+  if ((m = msg.match(/^OpenStream TWS v(.+) started$/))) return `Сервис OpenStream TWS v${m[1]} запущен`;
+  if ((m = msg.match(/^Admin logged in from (.+)$/))) return `Вход администратора (${m[1]})`;
+  if ((m = msg.match(/^Failed admin login attempt from (.+)$/))) return `Неудачная попытка входа администратора (${m[1]})`;
+  if (msg === 'Admin logged out') return 'Выход администратора';
+  if ((m = msg.match(/^Revoked all admin sessions \((\d+)\)$/))) return `Завершены все сессии администратора (${m[1]})`;
+  if (msg === 'Search cache cleared manually' || msg === 'Search cache cleared by admin') return 'Кэш поиска очищен вручную';
+  if (msg === 'Tracker settings updated') return 'Настройки трекера обновлены';
+  if ((m = msg.match(/^API key created: (.+) \((.+)\)$/))) return `Создан API-ключ: ${m[1]} (${m[2]})`;
+  if ((m = msg.match(/^API key revealed \(id=(.+)\)$/))) return `Раскрыт API-ключ (id=${m[1]})`;
+  if ((m = msg.match(/^API key deleted \(id=(.+)\)$/))) return `Удалён API-ключ (id=${m[1]})`;
+  if ((m = msg.match(/^Search failed \((\d+)ms\): (.+)$/))) return `Ошибка поиска (${m[1]} мс): ${m[2]}`;
+  return msg;
+}
+
+function renderMetaChips(meta) {
+  if (!meta) return '';
+  const chips = [];
+  if (meta.resolution) chips.push(`<span class="badge accent">${esc(meta.resolution)}</span>`);
+  (meta.hdr || []).forEach((h) => chips.push(`<span class="badge warn">${esc(h)}</span>`));
+  if (meta.source) chips.push(`<span class="badge info">${esc(meta.source)}</span>`);
+  if (meta.codec) chips.push(`<span class="badge muted-badge">${esc(meta.codec)}</span>`);
+  if (meta.season != null) {
+    let epTxt = `${t('search.season')} ${meta.season}`;
+    if (meta.episodes) {
+      const range = meta.episodes.to ? `${meta.episodes.from}–${meta.episodes.to}` : `${meta.episodes.from}`;
+      const tot = meta.episodes.total ? `/${meta.episodes.total}` : '';
+      epTxt += ` · ${t('search.ep')} ${range}${tot}`;
+    }
+    chips.push(`<span class="badge ok">${esc(epTxt)}</span>`);
+  }
+  (meta.audioTypes || []).forEach((a) => chips.push(`<span class="badge muted-badge">${esc(a)}</span>`));
+  (meta.studios || []).slice(0, 3).forEach((s) => chips.push(`<span class="badge info">${esc(s)}</span>`));
+  if (meta.hasSubtitles) chips.push(`<span class="badge muted-badge">${t('search.subtitles')}</span>`);
+  if (meta.isUpdated) chips.push(`<span class="badge ok">${t('search.updated')}</span>`);
+  return chips.length ? `<div class="release-chips">${chips.join('')}</div>` : '';
+}
+
+function renderSearchOutcome(outcome) {
+  state.lastSearch = outcome;
+  const diagHtml = (outcome.diagnostics || []).map((d) => `
+    <span class="badge ${d.ok ? 'ok' : 'err'}" title="${esc(d.error || d.mirror || '')}">
+      ${esc(d.name)}: ${d.ok ? `${d.count} · ${d.latency_ms} ${t('sys.ms')}` : esc(d.error || 'err')}
+    </span>
+  `).join('');
+  $('#search-diag').innerHTML = `
+    <span class="badge muted-badge">${outcome.fromCache ? t('search.fromCache') : t('search.live')} · ${outcome.latencyMs} ${t('sys.ms')} · ${t('search.shown')}: ${outcome.total} ${t('search.of')} ${outcome.totalBeforeFilter}</span>
+    ${diagHtml}
+  `;
+
+  if (!outcome.releases?.length) {
+    $('#search-results').innerHTML = `<div class="empty-state">${t('search.noResults')}</div>`;
+    return;
+  }
+
+  $('#search-results').innerHTML = outcome.releases.map((r) => `
+    <div class="release-card">
+      <div class="release-main">
+        <div class="release-title">${esc(r.title)}</div>
+        ${renderMetaChips(r.metadata)}
+        <div class="release-meta">
+          <span>${esc(r.indexer)}</span>
+          <span>${fmtBytes(r.size)}</span>
+          <span>${t('search.seeders')}: ${r.seeders ?? 0}</span>
+        </div>
+      </div>
+      <div class="release-actions">
+        ${r.magnetUrl ? `<a class="btn btn-primary btn-sm" href="${esc(r.magnetUrl)}">Magnet</a>` : ''}
+        ${r.infoUrl ? `<a class="btn btn-ghost btn-sm" href="${esc(r.infoUrl)}" target="_blank" rel="noreferrer">${t('actions.topic')}</a>` : ''}
+      </div>
+    </div>
+  `).join('');
+}
+
+// Event wiring
+$$('.lang-btn').forEach((b) => {
+  b.onclick = () => {
+    lang = b.dataset.lang === 'en' ? 'en' : 'ru';
+    localStorage.setItem('tws_lang', lang);
+    applyI18n();
+  };
+});
+
+$$('.tab').forEach((tab) => {
+  tab.onclick = () => switchTab(tab.dataset.tab);
+});
+
+$('#btn-open-security').onclick = () => switchTab('logs');
+$('#logs-filter').onchange = () => {
+  if (state.overview) renderSystem(state.overview, state.logs);
+};
+
+$$('[data-copy-el]').forEach((b) => {
+  b.onclick = () => {
+    const el = document.getElementById(b.dataset.copyEl);
+    if (el) {
+      navigator.clipboard.writeText(el.textContent);
+      toast(t('toast.copied'));
+    }
+  };
+});
+
+$('#login-form').onsubmit = async (e) => {
+  e.preventDefault();
+  $('#login-error').classList.add('hidden');
+  try {
+    const res = await api('/api/admin/login', {
+      method: 'POST',
+      body: JSON.stringify({
+        username: $('#login-user').value,
+        password: $('#login-pass').value,
+      }),
+    });
+    state.csrfToken = res.csrfToken;
+    showApp();
+    await loadAll();
+  } catch (err) {
+    $('#login-error').textContent = err.message;
+    $('#login-error').classList.remove('hidden');
+  }
+};
+
+$('#btn-logout').onclick = async () => {
+  await api('/api/admin/logout', { method: 'POST' }).catch(() => {});
+  state.csrfToken = null;
+  showLogin();
+};
+
+$('#btn-revoke-sessions').onclick = async () => {
+  await api('/api/admin/sessions/revoke-all', { method: 'POST' });
+  state.csrfToken = null;
+  toast(t('toast.sessionsRevoked'));
+  showLogin();
+};
+
+$('#btn-clear-cache').onclick = async () => {
+  await api('/api/admin/cache/clear', { method: 'POST' });
+  toast(t('toast.cacheCleared'));
+  await loadAll();
+};
+
+$('#btn-refresh-trackers').onclick = () => loadAll();
+$('#btn-refresh-logs').onclick = () => loadAll();
+
+$('#search-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const q = $('#search-q').value.trim();
+  const imdb = $('#search-imdb').value.trim();
+  if (!q && !imdb) return;
+  const btn = $('#btn-search');
+  btn.disabled = true;
+  btn.textContent = t('search.searching');
+  try {
+    const params = new URLSearchParams();
+    if (q) params.set('q', q);
+    if (imdb) params.set('imdb_id', imdb);
+    if ($('#search-bypass').checked) params.set('bypass_cache', 'true');
+    if ($('#f-quality').value) params.set('quality', $('#f-quality').value);
+    if ($('#f-hdr').value) params.set('hdr', $('#f-hdr').value);
+    if ($('#f-audio').value) params.set('audio', $('#f-audio').value);
+    if ($('#f-studio').value.trim()) params.set('studio', $('#f-studio').value.trim());
+    if ($('#f-tracker').value) params.set('trackers', $('#f-tracker').value);
+    if ($('#f-sort').value) params.set('sort', $('#f-sort').value);
+    if ($('#f-min-seeders').value) params.set('min_seeders', $('#f-min-seeders').value);
+    if ($('#f-subtitles').checked) params.set('subtitles', 'true');
+    if ($('#f-only-video').checked) params.set('only_video', 'true');
+
+    const outcome = await api(`/api/admin/search?${params.toString()}`);
+    renderSearchOutcome(outcome);
+  } catch (err) {
+    toast(err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = t('search.submit');
+  }
+};
+
+$('#tracker-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const id = Number($('#edit-id').value);
+  const mirrors = $('#edit-mirrors').value.split('\n').map((s) => s.trim()).filter(Boolean);
+  const payload = {
+    enabled: $('#edit-enabled').checked,
+    mirrors,
+    proxy_url: $('#edit-proxy').value.trim(),
+    allow_insecure_tls: $('#edit-insecure-tls').checked,
+    timeout_secs: Number($('#edit-timeout').value) || 12,
+    rate_limit_per_min: Number($('#edit-rpm').value) || 25,
+    username: $('#edit-username').value.trim(),
+  };
+  if ($('#edit-password').value) payload.password = $('#edit-password').value;
+  if ($('#edit-cookie').value.trim()) payload.cookie = $('#edit-cookie').value.trim();
+
+  try {
+    await api(`/api/admin/trackers/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+    $('#tracker-modal').close();
+    toast(t('toast.trackerSaved'));
+    await loadAll();
+  } catch (err) {
+    toast(err.message);
+  }
+};
+
+$('#modal-close').onclick = () => $('#tracker-modal').close();
+$('#btn-modal-cancel').onclick = () => $('#tracker-modal').close();
+
+$('#apikey-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const name = $('#apikey-name').value.trim();
+  if (!name) return;
+  const scopes = $$('.scope-cb').filter((c) => c.checked).map((c) => c.value);
+  const res = await api('/api/admin/api-keys', {
+    method: 'POST',
+    body: JSON.stringify({ name, scopes }),
+  });
+  $('#apikey-name').value = '';
+  $('#new-key-value').textContent = res.key;
+  $('#new-key-banner').classList.remove('hidden');
+  state.revealedKeys[res.record.id] = res.key;
+  toast(t('toast.keyCreated'));
+  await loadAll();
+};
+
+$('#btn-close-new-key').onclick = () => $('#new-key-banner').classList.add('hidden');
+$('#btn-copy-new-key').onclick = () => {
+  navigator.clipboard.writeText($('#new-key-value').textContent);
+  toast(t('toast.copied'));
+};
+
+// Bootstrap
+applyI18n();
+(async () => {
+  try {
+    const me = await api('/api/admin/me');
+    state.csrfToken = me.csrfToken;
+    showApp();
+    await loadAll();
+  } catch {
+    showLogin();
+  }
+})();

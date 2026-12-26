@@ -1,0 +1,197 @@
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+use crate::parser::ReleaseMetadata;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrackerConfig {
+    pub id: u32,
+    pub slug: String,
+    pub name: String,
+    pub enabled: bool,
+    pub requires_auth: bool,
+    pub mirrors: Vec<String>,
+    pub proxy_url: Option<String>,
+    #[serde(default)]
+    pub allow_insecure_tls: bool,
+    pub timeout_secs: u64,
+    pub rate_limit_per_min: u32,
+    pub username: Option<String>,
+    /// Хранится зашифрованным AES-256-GCM (`enc:v1:...`)
+    pub password_enc: Option<String>,
+    /// Ручной cookie-заголовок (хранится зашифрованным `enc:v1:...`)
+    pub cookie_enc: Option<String>,
+    /// Автоматически полученная сессия после login() (хранится зашифрованной `enc:v1:...`)
+    pub session_cookie_enc: Option<String>,
+    pub session_updated_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrackerPublicView {
+    pub id: u32,
+    pub slug: String,
+    pub name: String,
+    pub enabled: bool,
+    pub requires_auth: bool,
+    pub mirrors: Vec<String>,
+    pub proxy_url: Option<String>,
+    pub allow_insecure_tls: bool,
+    pub timeout_secs: u64,
+    pub rate_limit_per_min: u32,
+    pub username: Option<String>,
+    pub has_password: bool,
+    pub has_cookie: bool,
+    pub has_session: bool,
+    pub session_updated_at: Option<DateTime<Utc>>,
+    pub health: TrackerHealthSnapshot,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TrackerHealthSnapshot {
+    pub status: String, // "ok" | "degraded" | "circuit_open" | "disabled" | "unknown"
+    pub last_ok_at: Option<DateTime<Utc>>,
+    pub last_error_at: Option<DateTime<Utc>>,
+    pub last_error: Option<String>,
+    pub last_latency_ms: Option<u64>,
+    pub consecutive_failures: u32,
+    pub active_mirror: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApiKeyRecord {
+    pub id: String,
+    pub name: String,
+    /// Зашифрованный ключ (`enc:v1:...`); старые plaintext-значения автоматически мигрируются при загрузке.
+    pub key: String,
+    #[serde(default)]
+    pub key_prefix: String,
+    #[serde(default = "default_api_scopes")]
+    pub scopes: Vec<String>,
+    pub created_at: DateTime<Utc>,
+    pub last_used_at: Option<DateTime<Utc>>,
+}
+
+pub fn default_api_scopes() -> Vec<String> {
+    vec![
+        "search".to_string(),
+        "download".to_string(),
+        "read_trackers".to_string(),
+    ]
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApiKeyPublicView {
+    pub id: String,
+    pub name: String,
+    pub key_prefix: String,
+    pub masked_key: String,
+    pub scopes: Vec<String>,
+    pub created_at: DateTime<Utc>,
+    pub last_used_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PersistedState {
+    pub version: u32,
+    pub trackers: Vec<TrackerConfig>,
+    pub api_keys: Vec<ApiKeyRecord>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SearchRequest {
+    pub query: String,
+    pub imdb_id: Option<String>,
+    #[allow(dead_code)]
+    pub categories: Vec<u32>,
+    pub indexer_ids: Option<Vec<u32>>,
+    pub limit: usize,
+    pub bypass_cache: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrackerRelease {
+    pub title: String,
+    pub guid: String,
+    pub info_url: Option<String>,
+    pub download_target: Option<String>,
+    pub magnet_url: Option<String>,
+    pub info_hash: Option<String>,
+    pub indexer: String,
+    pub indexer_id: u32,
+    pub size: Option<u64>,
+    pub seeders: Option<u32>,
+    pub leechers: Option<u32>,
+    pub publish_date: Option<DateTime<Utc>>,
+    pub categories: Vec<u32>,
+    pub imdb_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProwlarrCategoryDto {
+    pub id: u32,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProwlarrReleaseDto {
+    pub title: String,
+    pub guid: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub info_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub download_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub magnet_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub info_hash: Option<String>,
+    pub indexer: String,
+    pub indexer_id: u32,
+    pub size: u64,
+    pub seeders: u32,
+    pub leechers: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub publish_date: Option<String>,
+    pub protocol: String,
+    pub categories: Vec<ProwlarrCategoryDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub imdb_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<ReleaseMetadata>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TrackerSearchDiagnostic {
+    pub indexer_id: u32,
+    pub slug: String,
+    pub name: String,
+    pub ok: bool,
+    pub latency_ms: u64,
+    pub count: usize,
+    pub error: Option<String>,
+    pub mirror: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SearchOutcome {
+    pub releases: Vec<TrackerRelease>,
+    pub diagnostics: Vec<TrackerSearchDiagnostic>,
+    pub from_cache: bool,
+    pub total_latency_ms: u64,
+}
+
+#[derive(Debug, Clone)]
+pub enum DownloadArtifact {
+    Magnet(String),
+    TorrentBytes { bytes: Vec<u8>, filename: String },
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LogEntry {
+    pub timestamp: DateTime<Utc>,
+    pub level: String,
+    pub target: String,
+    pub message: String,
+}

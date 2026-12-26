@@ -1,0 +1,34 @@
+services:
+  openstream-tws:
+    build: .
+    restart: unless-stopped
+    expose:
+      - "9117"
+    environment:
+      - SERVICE_URL_OPENSTREAM_TWS_9117
+      - TWS_HOST=0.0.0.0
+      - TWS_PORT=9117
+      - TWS_DATA_DIR=/data
+      - TWS_LOG_LEVEL=${TWS_LOG_LEVEL:-info}
+      - TWS_ADMIN_USER=${TWS_ADMIN_USER:-admin}
+      - TWS_ADMIN_PASSWORD=${TWS_ADMIN_PASSWORD:-change-me-strong-password}
+      - TWS_MASTER_KEY=${TWS_MASTER_KEY:-change-me-32-char-master-encryption-key}
+      - TWS_API_KEY=${TWS_API_KEY:-}
+      - TWS_PUBLIC_URL=${TWS_PUBLIC_URL:-$SERVICE_URL_OPENSTREAM_TWS_9117}
+      - TWS_COOKIE_SECURE=${TWS_COOKIE_SECURE:-true}
+      - TWS_TRUST_PROXY=${TWS_TRUST_PROXY:-true}
+      - TWS_CORS_ORIGINS=${TWS_CORS_ORIGINS:-}
+      - TWS_CACHE_TTL_SECS=${TWS_CACHE_TTL_SECS:-180}
+    dns:
+      - 1.1.1.1
+      - 8.8.8.8
+    volumes:
+      - tws-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9117/ping"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  tws-data:

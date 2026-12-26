@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>OpenStream TWS — Admin</title>
+  <link rel="stylesheet" href="/app.css" />
+</head>
+<body>
+  <div id="login-view" class="login-shell hidden">
+    <form id="login-form" class="card login-card">
+      <div class="login-head">
+        <div class="brand">
+          <span class="brand-dot"></span>
+          <div>
+            <h1>OpenStream TWS</h1>
+            <p class="muted" data-i18n="login.subtitle">Лёгкий Rust-шлюз к торрент-трекерам</p>
+          </div>
+        </div>
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button type="button" class="lang-btn" data-lang="ru">RU</button>
+          <button type="button" class="lang-btn" data-lang="en">EN</button>
+        </div>
+      </div>
+      <label class="field">
+        <span data-i18n="login.username">Логин</span>
+        <input id="login-user" type="text" autocomplete="username" value="admin" required />
+      </label>
+      <label class="field">
+        <span data-i18n="login.password">Пароль</span>
+        <input id="login-pass" type="password" autocomplete="current-password" required />
+      </label>
+      <p id="login-error" class="error hidden"></p>
+      <button type="submit" class="btn btn-primary full" data-i18n="login.submit">Войти</button>
+      <p class="muted tiny" data-i18n="login.protectionHint">Защита от перебора паролей и CSRF активны.</p>
+    </form>
+  </div>
+
+  <div id="app-view" class="app-shell hidden">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <div>
+          <strong>OpenStream TWS</strong>
+          <span id="app-version" class="badge muted-badge">v0.1.0</span>
+        </div>
+      </div>
+      <nav class="tabs" role="tablist">
+        <button class="tab active" data-tab="search" type="button" data-i18n="tabs.search">Поиск</button>
+        <button class="tab" data-tab="trackers" type="button" data-i18n="tabs.trackers">Трекеры</button>
+        <button class="tab" data-tab="clients" type="button" data-i18n="tabs.clients">API и клиенты</button>
+        <button class="tab" data-tab="logs" type="button" data-i18n="tabs.system">Система и безопасность</button>
+      </nav>
+      <div class="topbar-actions">
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button type="button" class="lang-btn" data-lang="ru">RU</button>
+          <button type="button" class="lang-btn" data-lang="en">EN</button>
+        </div>
+        <button id="btn-clear-cache" class="btn btn-secondary" type="button" data-i18n="actions.clearCache">Сбросить кэш</button>
+        <button id="btn-logout" class="btn btn-ghost" type="button" data-i18n="actions.logout">Выйти</button>
+      </div>
+    </header>
+
+    <div id="security-banner" class="security-banner hidden">
+      <div class="security-banner-inner">
+        <span id="security-banner-text"></span>
+        <button type="button" id="btn-open-security" class="btn btn-secondary btn-sm" data-i18n="security.openDetails">Подробнее</button>
+      </div>
+    </div>
+
+    <main class="container">
+      <!-- SEARCH TAB -->
+      <section id="tab-search" class="tab-panel active">
+        <form id="search-form" class="card search-panel">
+          <div class="search-bar">
+            <input id="search-q" type="search" data-i18n-placeholder="search.placeholder" placeholder="Например: Harry Potter 2026 или Гарри Поттер 2026" />
+            <input id="search-imdb" type="text" data-i18n-placeholder="search.imdbPlaceholder" placeholder="IMDb ID (tt...)" class="imdb-input" />
+            <label class="checkbox-inline">
+              <input id="search-bypass" type="checkbox" />
+              <span data-i18n="search.bypassCache">Без кэша</span>
+            </label>
+            <button type="submit" class="btn btn-primary" id="btn-search" data-i18n="search.submit">Найти</button>
+          </div>
+
+          <div class="filters-grid">
+            <label class="field">
+              <span data-i18n="filters.quality">Качество</span>
+              <select id="f-quality">
+                <option value="" data-i18n="filters.any">Любое</option>
+                <option value="2160p">2160p (4K)</option>
+                <option value="1080p">1080p</option>
+                <option value="720p">720p</option>
+                <option value="480p">480p</option>
+              </select>
+            </label>
+            <label class="field">
+              <span data-i18n="filters.hdr">HDR / Цвет</span>
+              <select id="f-hdr">
+                <option value="" data-i18n="filters.any">Любой</option>
+                <option value="dv">Dolby Vision (DV)</option>
+                <option value="hdr10+">HDR10+</option>
+                <option value="hdr">HDR / HDR10</option>
+                <option value="sdr">SDR</option>
+              </select>
+            </label>
+            <label class="field">
+              <span data-i18n="filters.audio">Озвучка</span>
+              <select id="f-audio">
+                <option value="" data-i18n="filters.any">Любая</option>
+                <option value="ru" data-i18n="filters.audioRu">Русская (RU)</option>
+                <option value="dub" data-i18n="filters.audioDub">Дубляж (DUB)</option>
+                <option value="mvo" data-i18n="filters.audioMvo">Многоголосая (MVO)</option>
+                <option value="dvo" data-i18n="filters.audioDvo">Двухголосая (DVO)</option>
+                <option value="original" data-i18n="filters.audioOrig">Оригинал (ENG)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span data-i18n="filters.studio">Студия</span>
+              <input id="f-studio" type="text" data-i18n-placeholder="filters.studioPlaceholder" placeholder="LostFilm, Movie Dubbing..." />
+            </label>
+            <label class="field">
+              <span data-i18n="filters.tracker">Трекер</span>
+              <select id="f-tracker">
+                <option value="" data-i18n="filters.allTrackers">Все включённые</option>
+              </select>
+            </label>
+            <label class="field">
+              <span data-i18n="filters.sort">Сортировка</span>
+              <select id="f-sort">
+                <option value="seeders" data-i18n="filters.sortSeeders">По сидам</option>
+                <option value="size" data-i18n="filters.sortSize">По размеру ↓</option>
+                <option value="size_asc" data-i18n="filters.sortSizeAsc">По размеру ↑</option>
+                <option value="date" data-i18n="filters.sortDate">По дате</option>
+              </select>
+            </label>
+            <label class="field">
+              <span data-i18n="filters.minSeeders">Мин. сидов</span>
+              <input id="f-min-seeders" type="number" min="0" placeholder="0" />
+            </label>
+            <div class="filter-toggles">
+              <label class="checkbox-inline">
+                <input id="f-subtitles" type="checkbox" />
+                <span data-i18n="filters.subtitles">С субтитрами</span>
+              </label>
+              <label class="checkbox-inline">
+                <input id="f-only-video" type="checkbox" checked />
+                <span data-i18n="filters.onlyVideo">Только видео</span>
+              </label>
+            </div>
+          </div>
+        </form>
+
+        <div id="search-diag" class="diag-strip"></div>
+        <div id="search-results" class="results-list">
+          <div class="empty-state" data-i18n="search.empty">Введите запрос, чтобы проверить поиск и фильтрацию по всем включённым трекерам.</div>
+        </div>
+      </section>
+
+      <!-- TRACKERS TAB -->
+      <section id="tab-trackers" class="tab-panel">
+        <div class="section-head">
+          <h2><span data-i18n="trackers.title">Трекеры</span> (<span id="trackers-count">8</span>)</h2>
+          <button id="btn-refresh-trackers" class="btn btn-secondary" type="button" data-i18n="trackers.refresh">Обновить статус</button>
+        </div>
+        <div id="trackers-grid" class="trackers-grid"></div>
+      </section>
+
+      <!-- CLIENTS & API KEYS TAB -->
+      <section id="tab-clients" class="tab-panel">
+        <div class="grid-3">
+          <div class="card">
+            <div class="section-head">
+              <h3 data-i18n="clients.anisyncTitle">AniSync (Prowlarr API)</h3>
+              <button class="btn btn-ghost btn-sm" data-copy-el="snippet-anisync" type="button" data-i18n="actions.copy">Копировать</button>
+            </div>
+            <p class="muted" data-i18n="clients.anisyncDesc">Drop-in замена Prowlarr (поддерживает ?includeMetadata=true):</p>
+            <pre id="snippet-anisync" class="code-box"></pre>
+          </div>
+          <div class="card">
+            <div class="section-head">
+              <h3 data-i18n="clients.nativeTitle">TWS Native API v1</h3>
+              <button class="btn btn-ghost btn-sm" data-copy-el="snippet-native" type="button" data-i18n="actions.copy">Копировать</button>
+            </div>
+            <p class="muted" data-i18n="clients.nativeDesc">Структурированный поиск с фильтрами качества, HDR, озвучек и студий:</p>
+            <pre id="snippet-native" class="code-box"></pre>
+          </div>
+          <div class="card">
+            <div class="section-head">
+              <h3 data-i18n="clients.torznabTitle">Sonarr / Radarr (Torznab)</h3>
+              <button class="btn btn-ghost btn-sm" data-copy-el="snippet-torznab" type="button" data-i18n="actions.copy">Копировать</button>
+            </div>
+            <p class="muted" data-i18n="clients.torznabDesc">Агрегированный Torznab XML для *arr и qBittorrent:</p>
+            <pre id="snippet-torznab" class="code-box"></pre>
+          </div>
+        </div>
+
+        <div id="new-key-banner" class="card new-key-banner mt-16 hidden">
+          <div class="section-head">
+            <strong data-i18n="clients.newKeyTitle">Новый API-ключ создан</strong>
+            <button type="button" id="btn-close-new-key" class="btn btn-ghost btn-sm">✕</button>
+          </div>
+          <p class="muted" data-i18n="clients.newKeyHint">Сохраните ключ сейчас. В хранилище он зашифрован AES-256-GCM и скрыт по умолчанию.</p>
+          <div class="new-key-row">
+            <code id="new-key-value"></code>
+            <button type="button" id="btn-copy-new-key" class="btn btn-primary btn-sm" data-i18n="actions.copy">Копировать</button>
+          </div>
+        </div>
+
+        <div class="card mt-16">
+          <div class="section-head">
+            <h3 data-i18n="clients.apiKeysTitle">API-ключи</h3>
+            <form id="apikey-form" class="inline-form">
+              <input id="apikey-name" type="text" data-i18n-placeholder="clients.keyNamePlaceholder" placeholder="Название ключа (напр. AniSync)" required />
+              <label class="checkbox-inline"><input type="checkbox" class="scope-cb" value="search" checked /><span>search</span></label>
+              <label class="checkbox-inline"><input type="checkbox" class="scope-cb" value="download" checked /><span>download</span></label>
+              <label class="checkbox-inline"><input type="checkbox" class="scope-cb" value="read_trackers" checked /><span>trackers</span></label>
+              <button type="submit" class="btn btn-primary" data-i18n="clients.createKey">Создать ключ</button>
+            </form>
+          </div>
+          <div id="apikeys-list" class="stack"></div>
+        </div>
+      </section>
+
+      <!-- SYSTEM & SECURITY TAB -->
+      <section id="tab-logs" class="tab-panel">
+        <div id="sys-stats" class="stats-grid"></div>
+
+        <div class="card mt-16">
+          <div class="section-head">
+            <h3 data-i18n="security.title">Состояние безопасности</h3>
+            <button id="btn-revoke-sessions" class="btn btn-danger btn-sm" type="button" data-i18n="security.revokeAll">Завершить все сессии</button>
+          </div>
+          <div id="security-posture"></div>
+        </div>
+
+        <div class="card mt-16">
+          <div class="section-head">
+            <h3 data-i18n="logs.title">Журнал событий и аудита</h3>
+            <div class="inline-form">
+              <select id="logs-filter">
+                <option value="all" data-i18n="logs.filterAll">Все события</option>
+                <option value="security" data-i18n="logs.filterSecurity">Безопасность</option>
+                <option value="errors" data-i18n="logs.filterErrors">Предупреждения и ошибки</option>
+              </select>
+              <button id="btn-refresh-logs" class="btn btn-secondary" type="button" data-i18n="logs.refresh">Обновить</button>
+            </div>
+          </div>
+          <div id="logs-list" class="logs-list"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- TRACKER EDIT MODAL -->
+  <dialog id="tracker-modal" class="modal">
+    <form id="tracker-form" method="dialog" class="modal-card">
+      <div class="section-head">
+        <h3 id="modal-tracker-title" data-i18n="modal.title">Настройка трекера</h3>
+        <button type="button" id="modal-close" class="btn btn-ghost">✕</button>
+      </div>
+      <input type="hidden" id="edit-id" />
+      <label class="checkbox-inline">
+        <input id="edit-enabled" type="checkbox" />
+        <span data-i18n="modal.enabled">Включён</span>
+      </label>
+      <label class="field">
+        <span data-i18n="modal.mirrors">Зеркала (по одному URL в строке; локальные IP запрещены)</span>
+        <textarea id="edit-mirrors" rows="3"></textarea>
+      </label>
+      <label class="field">
+        <span data-i18n="modal.proxy">Прокси (HTTP/SOCKS5, опционально)</span>
+        <input id="edit-proxy" type="text" placeholder="socks5://user:pass@host:1080" />
+      </label>
+      <label class="checkbox-inline">
+        <input id="edit-insecure-tls" type="checkbox" />
+        <span data-i18n="modal.insecureTls">Игнорировать ошибки SSL-сертификата (для трекеров с истёкшим TLS)</span>
+      </label>
+      <div class="grid-2">
+        <label class="field">
+          <span data-i18n="modal.timeout">Таймаут (сек)</span>
+          <input id="edit-timeout" type="number" min="3" max="60" />
+        </label>
+        <label class="field">
+          <span data-i18n="modal.rpm">Лимит запросов / мин</span>
+          <input id="edit-rpm" type="number" min="5" max="300" />
+        </label>
+      </div>
+      <div class="grid-2">
+        <label class="field">
+          <span data-i18n="modal.username">Логин (для приватных)</span>
+          <input id="edit-username" type="text" autocomplete="off" />
+        </label>
+        <label class="field">
+          <span data-i18n="modal.password">Новый пароль (пусто — не менять)</span>
+          <input id="edit-password" type="password" autocomplete="new-password" />
+        </label>
+      </div>
+      <label class="field">
+        <span data-i18n="modal.cookie">Ручной Cookie (напр. bb_session=... для RuTracker)</span>
+        <input id="edit-cookie" type="text" data-i18n-placeholder="modal.cookiePlaceholder" placeholder="Оставьте пустым, чтобы не менять" />
+      </label>
+      <div class="modal-footer">
+        <button type="button" id="btn-modal-cancel" class="btn btn-secondary" data-i18n="actions.cancel">Отмена</button>
+        <button type="submit" class="btn btn-primary" data-i18n="actions.save">Сохранить</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/app.js"></script>
+</body>
+</html>
