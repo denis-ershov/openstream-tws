@@ -76,6 +76,7 @@ async fn handle_torznab(
             categories,
             indexer_ids: indexer_id.map(|id| vec![id]),
             include_disabled: false,
+            ignore_cooldown: false,
             limit,
             bypass_cache: false,
         })

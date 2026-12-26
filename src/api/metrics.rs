@@ -30,7 +30,8 @@ pub async fn prometheus_metrics(
     let uptime = (Utc::now() - state.engine.started_at()).num_seconds().max(0);
     let cache_entries = state.engine.cache_entry_count();
     let (cache_hits, cache_misses) = state.engine.cache_stats();
-    let history = state.history.stats();
+    let history = state.history.stats_async().await;
+    let history_dropped = state.engine.history_dropped_batches();
     let trackers = state.store.trackers().await;
 
     let mut out = String::with_capacity(2048);
@@ -64,6 +65,10 @@ pub async fn prometheus_metrics(
     out.push_str("# HELP tws_history_events_total Total release change events recorded.\n");
     out.push_str("# TYPE tws_history_events_total counter\n");
     out.push_str(&format!("tws_history_events_total {}\n", history.total_events));
+
+    out.push_str("# HELP tws_history_dropped_batches_total Batches dropped due to history writer backpressure.\n");
+    out.push_str("# TYPE tws_history_dropped_batches_total counter\n");
+    out.push_str(&format!("tws_history_dropped_batches_total {history_dropped}\n"));
 
     if let Some(rss) = read_process_rss_bytes() {
         out.push_str("# HELP tws_process_resident_memory_bytes Resident memory size in bytes.\n");

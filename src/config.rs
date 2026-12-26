@@ -16,6 +16,7 @@ pub struct AppConfig {
     pub master_key_is_default: bool,
     pub initial_api_key: Option<String>,
     pub cache_ttl_secs: u64,
+    pub cache_max_bytes: u64,
     pub default_timeout_secs: u64,
     pub search_deadline_ms: u64,
     pub search_max_concurrency: usize,
@@ -66,6 +67,12 @@ impl AppConfig {
         let cache_ttl_secs = env_non_empty("TWS_CACHE_TTL_SECS")
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(180);
+        let cache_max_bytes = env_non_empty("TWS_CACHE_MAX_MB")
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(16)
+            .clamp(2, 256)
+            * 1024
+            * 1024;
         let default_timeout_secs = env_non_empty("TWS_DEFAULT_TIMEOUT_SECS")
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(12)
@@ -131,6 +138,7 @@ impl AppConfig {
             master_key_is_default,
             initial_api_key,
             cache_ttl_secs,
+            cache_max_bytes,
             default_timeout_secs,
             search_deadline_ms,
             search_max_concurrency,
@@ -224,6 +232,7 @@ mod tests {
             master_key_is_default: true,
             initial_api_key: None,
             cache_ttl_secs: 180,
+            cache_max_bytes: 16 * 1024 * 1024,
             default_timeout_secs: 12,
             search_deadline_ms: 15_000,
             search_max_concurrency: 8,

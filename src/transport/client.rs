@@ -49,7 +49,10 @@ impl Resolve for SafeDnsResolver {
                 if is_forbidden_ip(addr.ip()) {
                     return Err(Box::new(std::io::Error::new(
                         std::io::ErrorKind::PermissionDenied,
-                        format!("SSRF blocked: host '{host}' resolved to private/local IP {}", addr.ip()),
+                        format!(
+                            "SSRF blocked: host '{host}' resolved to private/local IP {}",
+                            addr.ip()
+                        ),
                     )) as Box<dyn std::error::Error + Send + Sync>);
                 }
             }
@@ -90,7 +93,8 @@ struct PooledClients {
     download_client: Client,
 }
 
-/// Пул долгоживущих `reqwest::Client` по трекеру для переиспользования TCP/TLS-сессий.
+/// Пул долгоживущих `reqwest::Client` по трекеру для переиспользования TCP/TLS-сессий
+/// с double-checked locking при инициализации (без гонки создания дубликатов).
 #[derive(Default)]
 pub struct ClientPool {
     entries: RwLock<HashMap<u32, PooledClients>>,
@@ -101,50 +105,44 @@ impl ClientPool {
         Self::default()
     }
 
-    pub async fn search_client(&self, cfg: &TrackerConfig) -> anyhow::Result<Client> {
+    async fn get_or_init(&self, cfg: &TrackerConfig) -> anyhow::Result<(Client, Client)> {
         let fp = ClientFingerprint::from_tracker(cfg);
         {
             let guard = self.entries.read().await;
             if let Some(entry) = guard.get(&cfg.id)
-                && entry.fingerprint == fp {
-                    return Ok(entry.search_client.clone());
-                }
+                && entry.fingerprint == fp
+            {
+                return Ok((entry.search_client.clone(), entry.download_client.clone()));
+            }
         }
+
+        let mut guard = self.entries.write().await;
+        // Double-checked locking: другой поток мог успеть инициализировать клиент до нас
+        if let Some(entry) = guard.get(&cfg.id)
+            && entry.fingerprint == fp
+        {
+            return Ok((entry.search_client.clone(), entry.download_client.clone()));
+        }
+
         let search_client = build_search_client(cfg)?;
         let download_client = build_download_client(cfg)?;
-        let mut guard = self.entries.write().await;
         guard.insert(
             cfg.id,
             PooledClients {
                 fingerprint: fp,
                 search_client: search_client.clone(),
-                download_client,
-            },
-        );
-        Ok(search_client)
-    }
-
-    pub async fn download_client(&self, cfg: &TrackerConfig) -> anyhow::Result<Client> {
-        let fp = ClientFingerprint::from_tracker(cfg);
-        {
-            let guard = self.entries.read().await;
-            if let Some(entry) = guard.get(&cfg.id)
-                && entry.fingerprint == fp {
-                    return Ok(entry.download_client.clone());
-                }
-        }
-        let search_client = build_search_client(cfg)?;
-        let download_client = build_download_client(cfg)?;
-        let mut guard = self.entries.write().await;
-        guard.insert(
-            cfg.id,
-            PooledClients {
-                fingerprint: fp,
-                search_client,
                 download_client: download_client.clone(),
             },
         );
-        Ok(download_client)
+        Ok((search_client, download_client))
+    }
+
+    pub async fn search_client(&self, cfg: &TrackerConfig) -> anyhow::Result<Client> {
+        Ok(self.get_or_init(cfg).await?.0)
+    }
+
+    pub async fn download_client(&self, cfg: &TrackerConfig) -> anyhow::Result<Client> {
+        Ok(self.get_or_init(cfg).await?.1)
     }
 
     pub async fn evict(&self, tracker_id: u32) {
@@ -214,7 +212,10 @@ fn build_safe_download_redirect_policy(allowed_hosts: Vec<String>) -> RedirectPo
     })
 }
 
-fn apply_common_builder(cfg: &TrackerConfig, redirect_policy: RedirectPolicy) -> anyhow::Result<Client> {
+fn apply_common_builder(
+    cfg: &TrackerConfig,
+    redirect_policy: RedirectPolicy,
+) -> anyhow::Result<Client> {
     let mut builder = Client::builder()
         .timeout(Duration::from_secs(cfg.timeout_secs.clamp(3, 60)))
         .connect_timeout(Duration::from_secs(8))
@@ -240,7 +241,8 @@ fn apply_common_builder(cfg: &TrackerConfig, redirect_policy: RedirectPolicy) ->
     }
 
     if !has_proxy {
-        // В прямом режиме проверяем каждый DNS-ответ против локальных/приватных IP (защита от DNS rebinding)
+        // В прямом режиме проверяем каждый DNS-ответ против локальных/приватных IP (защита от DNS rebinding).
+        // В режиме внешнего прокси DNS-резолв целевых хостов выполняется самим прокси-сервером (см. docs/ARCHITECTURE.md).
         builder = builder.dns_resolver(Arc::new(SafeDnsResolver));
     }
 
@@ -261,14 +263,18 @@ pub fn build_download_client(cfg: &TrackerConfig) -> anyhow::Result<Client> {
 }
 
 /// Потоковое чтение HTTP-тела с жёстким лимитом памяти (прерывается до аллокации большого буфера).
-pub async fn read_body_limited(mut resp: Response, max_bytes: usize) -> Result<Vec<u8>, TransportError> {
+pub async fn read_body_limited(
+    mut resp: Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, TransportError> {
     if let Some(len) = resp.content_length()
-        && len as usize > max_bytes {
-            return Err(TransportError::new(
-                AccessState::ParseError,
-                format!("Response Content-Length ({len} bytes) exceeds {max_bytes}-byte limit"),
-            ));
-        }
+        && len as usize > max_bytes
+    {
+        return Err(TransportError::new(
+            AccessState::ParseError,
+            format!("Response Content-Length ({len} bytes) exceeds {max_bytes}-byte limit"),
+        ));
+    }
 
     let initial_cap = resp
         .content_length()
@@ -276,7 +282,11 @@ pub async fn read_body_limited(mut resp: Response, max_bytes: usize) -> Result<V
         .unwrap_or(16 * 1024);
     let mut buf = Vec::with_capacity(initial_cap);
 
-    while let Some(chunk) = resp.chunk().await.map_err(|e| TransportError::from_reqwest(&e))? {
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| TransportError::from_reqwest(&e))?
+    {
         if buf.len().saturating_add(chunk.len()) > max_bytes {
             return Err(TransportError::new(
                 AccessState::ParseError,
@@ -288,26 +298,122 @@ pub async fn read_body_limited(mut resp: Response, max_bytes: usize) -> Result<V
     Ok(buf)
 }
 
-/// Полноценная структурная валидация bencode `.torrent` файла:
-/// корневой элемент обязан быть словарём (`d...e`) и содержать ключ `info`.
+/// Полная структурная и семантическая валидация `.torrent` файла (BEP-3 / BEP-52):
+/// - корневой элемент — bencode-словарь (`d...e`) без лишнего хвоста;
+/// - значение ключа `info` — bencode-словарь, содержащий:
+///   - непустой `name`,
+///   - `piece length > 0`,
+///   - для BitTorrent v1: `pieces` (непустой, кратный 20 байтам) и `length > 0` или непустой `files`;
+///   - для BitTorrent v2: `meta version == 2` и словарь `file tree`.
 pub fn validate_bencode_torrent(bytes: &[u8]) -> bool {
-    if bytes.len() < 8 || bytes[0] != b'd' {
+    if bytes.len() < 16 || bytes[0] != b'd' {
         return false;
     }
     let mut pos = 1usize;
-    let mut has_info = false;
+    let mut valid_info = false;
+
     while pos < bytes.len() {
         if bytes[pos] == b'e' {
-            return has_info && pos + 1 == bytes.len();
+            return valid_info && pos + 1 == bytes.len();
         }
         let Some(key) = parse_bencode_bytes(bytes, &mut pos) else {
             return false;
         };
         if key == b"info" {
-            has_info = true;
-        }
-        if !skip_bencode_value(bytes, &mut pos, 0) {
+            if !validate_info_dict(bytes, &mut pos) {
+                return false;
+            }
+            valid_info = true;
+        } else if !skip_bencode_value(bytes, &mut pos, 0) {
             return false;
+        }
+    }
+    false
+}
+
+fn validate_info_dict(data: &[u8], pos: &mut usize) -> bool {
+    if *pos >= data.len() || data[*pos] != b'd' {
+        return false;
+    }
+    *pos += 1;
+
+    let mut has_name = false;
+    let mut piece_length_ok = false;
+    let mut pieces_v1_ok = false;
+    let mut has_v1_payload = false;
+    let mut is_v2 = false;
+    let mut has_file_tree = false;
+
+    while *pos < data.len() {
+        if data[*pos] == b'e' {
+            *pos += 1;
+            let v1_valid = pieces_v1_ok && has_v1_payload;
+            let v2_valid = is_v2 && has_file_tree;
+            return has_name && piece_length_ok && (v1_valid || v2_valid);
+        }
+        let Some(key) = parse_bencode_bytes(data, pos) else {
+            return false;
+        };
+        match key {
+            b"name" => {
+                let Some(val) = parse_bencode_bytes(data, pos) else {
+                    return false;
+                };
+                has_name = !val.is_empty();
+            }
+            b"piece length" => {
+                let Some(val) = parse_bencode_int(data, pos) else {
+                    return false;
+                };
+                piece_length_ok = val > 0;
+            }
+            b"pieces" => {
+                let Some(val) = parse_bencode_bytes(data, pos) else {
+                    return false;
+                };
+                pieces_v1_ok = !val.is_empty() && val.len().is_multiple_of(20);
+            }
+            b"length" => {
+                let Some(val) = parse_bencode_int(data, pos) else {
+                    return false;
+                };
+                if val > 0 {
+                    has_v1_payload = true;
+                }
+            }
+            b"files" => {
+                if *pos >= data.len() || data[*pos] != b'l' {
+                    return false;
+                }
+                let start = *pos;
+                if !skip_bencode_value(data, pos, 1) {
+                    return false;
+                }
+                // `le` (длина 2) = пустой список
+                if *pos - start > 2 {
+                    has_v1_payload = true;
+                }
+            }
+            b"meta version" => {
+                let Some(val) = parse_bencode_int(data, pos) else {
+                    return false;
+                };
+                is_v2 = val == 2;
+            }
+            b"file tree" => {
+                if *pos >= data.len() || data[*pos] != b'd' {
+                    return false;
+                }
+                if !skip_bencode_value(data, pos, 1) {
+                    return false;
+                }
+                has_file_tree = true;
+            }
+            _ => {
+                if !skip_bencode_value(data, pos, 1) {
+                    return false;
+                }
+            }
         }
     }
     false
@@ -336,31 +442,37 @@ fn parse_bencode_bytes<'a>(data: &'a [u8], pos: &mut usize) -> Option<&'a [u8]> 
     Some(slice)
 }
 
+fn parse_bencode_int(data: &[u8], pos: &mut usize) -> Option<i64> {
+    if *pos >= data.len() || data[*pos] != b'i' {
+        return None;
+    }
+    *pos += 1;
+    let start = *pos;
+    if *pos < data.len() && data[*pos] == b'-' {
+        *pos += 1;
+    }
+    let digits_start = *pos;
+    while *pos < data.len() && data[*pos].is_ascii_digit() {
+        *pos += 1;
+    }
+    if *pos == digits_start || *pos >= data.len() || data[*pos] != b'e' {
+        return None;
+    }
+    let raw = std::str::from_utf8(&data[start..*pos]).ok()?;
+    if raw == "-0" || (raw.len() > 1 && raw.starts_with('0')) {
+        return None;
+    }
+    let val = raw.parse::<i64>().ok()?;
+    *pos += 1;
+    Some(val)
+}
+
 fn skip_bencode_value(data: &[u8], pos: &mut usize, depth: usize) -> bool {
     if depth > 64 || *pos >= data.len() {
         return false;
     }
     match data[*pos] {
-        b'i' => {
-            *pos += 1;
-            let start = *pos;
-            if *pos < data.len() && data[*pos] == b'-' {
-                *pos += 1;
-            }
-            let digits_start = *pos;
-            while *pos < data.len() && data[*pos].is_ascii_digit() {
-                *pos += 1;
-            }
-            if *pos == digits_start || *pos >= data.len() || data[*pos] != b'e' {
-                return false;
-            }
-            // запрещаем пустой `-` или невалидный `i-0e`
-            if &data[start..*pos] == b"-0" {
-                return false;
-            }
-            *pos += 1;
-            true
-        }
+        b'i' => parse_bencode_int(data, pos).is_some(),
         b'l' => {
             *pos += 1;
             while *pos < data.len() {
@@ -400,18 +512,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn validates_real_bencode_torrent_and_rejects_garbage() {
-        // Минимальный валидный .torrent: d8:announce14:http://a.b/ann4:infod4:name4:test12:piece lengthi16384e6:pieces0:ee
-        let valid = b"d8:announce14:http://a.b/ann4:infod4:name4:test12:piece lengthi16384e6:pieces0:ee";
-        assert!(validate_bencode_torrent(valid));
+    fn validates_bep3_v1_v2_torrent_and_rejects_semantically_invalid_ones() {
+        // Валидный v1 single-file .torrent (20-байтный SHA-1 хэш в pieces)
+        let valid_v1 = b"d8:announce14:http://a.b/ann4:infod6:lengthi1024e4:name4:test12:piece lengthi16384e6:pieces20:12345678901234567890ee";
+        assert!(validate_bencode_torrent(valid_v1));
 
-        // Просто начинается на 'd' (как раньше проверялось), но это HTML/текст
+        // Валидный v2 .torrent (meta version = 2 + file tree)
+        let valid_v2 = b"d4:infod9:file treed5:a.mkvd0:d6:lengthi100eeee12:meta versioni2e4:name4:test12:piece lengthi16384eee";
+        assert!(validate_bencode_torrent(valid_v2));
+
+        // `info` — строка, а не словарь
+        assert!(!validate_bencode_torrent(b"d4:info5:helloe"));
+        // `pieces` не кратно 20 байтам
+        assert!(!validate_bencode_torrent(
+            b"d4:infod6:lengthi1024e4:name4:test12:piece lengthi16384e6:pieces5:12345ee"
+        ));
+        // `piece length` = 0
+        assert!(!validate_bencode_torrent(
+            b"d4:infod6:lengthi1024e4:name4:test12:piece lengthi0e6:pieces20:12345678901234567890ee"
+        ));
+        // Отсутствуют length и files
+        assert!(!validate_bencode_torrent(
+            b"d4:infod4:name4:test12:piece lengthi16384e6:pieces20:12345678901234567890ee"
+        ));
+        // HTML-страница / мусор
         assert!(!validate_bencode_torrent(b"<!doctype html><html>denied</html>"));
-        assert!(!validate_bencode_torrent(b"download failed"));
-        // Валидный bencode-словарь, но без ключа `info`
         assert!(!validate_bencode_torrent(b"d3:foo3:bare"));
-        // Обрезанный bencode
-        assert!(!validate_bencode_torrent(b"d4:infod4:name10:shorte"));
     }
 
     #[test]

@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-26 · v0.3.1 · Stability & Hardening (аудит-фиксы P0/P1/P2)
+
+- Изменённые файлы: `Cargo.toml`, `crates/openstream-release-parser/Cargo.toml`, `src/models.rs`, `src/config.rs`, `src/security.rs`, `src/transport/classifier.rs`, `src/transport/client.rs`, `src/history.rs`, `src/engine.rs`, `src/main.rs`, `src/api/admin.rs`, `src/api/tws.rs`, `src/api/prowlarr.rs`, `src/api/torznab.rs`, `src/api/mcp.rs`, `src/api/metrics.rs`, `ui/index.html`, `.env.example`, `docker-compose.yml`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/CHANGELOG.md`.
+- **P0 · Cooldown isolation:** добавлен отдельный флаг `SearchRequest.ignore_cooldown` (`true` только для админского `POST /api/admin/trackers/{id}/test`). Клиентский `?bypass_cache=true` больше не обходит активный `429 Retry-After` backoff и Circuit Breaker.
+- **P0 · SSRF-граница для прокси:** `validate_proxy_url` блокирует cloud metadata и link-local адреса (`169.254.0.0/16`, `metadata.google.internal`, `fe80::/10`), сохраняя совместимость с локальными/Docker sidecar-прокси; модель угроз прокси-режима явно задокументирована в `docs/ARCHITECTURE.md`.
+- **P1 · Точность классификатора HTML (HTTP 200):** в `classify_html_body()` добавлена проверка `looks_like_normal_tracker_page()` — исключены ложные срабатывания на обычных страницах выдачи с упоминанием `ddos-guard`/`turnstile` в футере и добавлено определение общих CAPTCHA-заглушек на HTTP 200 (`g-recaptcha`, `h-captcha`, `cap_sid`).
+- **P1 · `ClientPool` double-checked locking:** устранена гонка создания дублирующих `reqwest::Client` при одновременной инициализации.
+- **P1 · Полностью неблокирующий SQLite и bounded history writer:** все чтения истории (`changes_since`, `recent_releases`, `stats`) в HTTP/MCP/Metrics переведены на `tokio::task::spawn_blocking`; запись истории перенесена в выделенный поток `tws-history-writer` с ограниченной очередью (`64` батча, `try_send` backpressure и метрика `tws_history_dropped_batches_total`).
+- **P1 · Per-HTTP-request rate limiting:** `governor` теперь списывает токен перед каждым отдельным HTTP-запросом (`login`, `search`, failover по зеркалам, retry после auto-relogin).
+- **P2 · Memory-weighted Moka cache:** кэш ограничен по оценочному объёму памяти (`TWS_CACHE_MAX_MB`, по умолчанию `16 MiB` через `.weigher(...)`).
+- **P2 · Полная семантическая валидация `.torrent` (BEP-3 / BEP-52):** `validate_bencode_torrent` проверяет, что `info` является словарём с непустым `name`, `piece length > 0`, корректным `pieces` (длина кратна 20) и `length`/`files` (или `meta version == 2` + `file tree`).
+
 ## 2026-12-26 · v0.3.0 · Core Hardening, Adaptive Transport, Release Parser v2, SQLite WAL History, SSE, YAML-адаптеры, Prometheus, OpenAPI 3.1 и MCP Server
 
 - Изменённые и добавленные файлы: `Cargo.toml`, `crates/openstream-release-parser/*`, `src/transport/*`, `src/history.rs`, `src/trackers/declarative.rs`, `src/trackers/*.rs`, `src/engine.rs`, `src/storage.rs`, `src/config.rs`, `src/security.rs`, `src/models.rs`, `src/main.rs`, `src/api/mod.rs`, `src/api/tws.rs`, `src/api/admin.rs`, `src/api/prowlarr.rs`, `src/api/torznab.rs`, `src/api/metrics.rs`, `src/api/openapi.rs`, `src/api/mcp.rs`, `ui/index.html`, `ui/app.css`, `ui/app.js`, `Dockerfile`, `docker-compose.yml`, `.env.example`, `.github/workflows/ci.yml`, `README.md`, `docs/ARCHITECTURE.md`, `docs/API_ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/declarative-tracker.example.yaml`, `docs/CHANGELOG.md`.

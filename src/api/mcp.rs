@@ -237,7 +237,8 @@ async fn dispatch_tool(
             let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(50) as usize;
             let (events, next_cursor) = state
                 .history
-                .changes_since(cursor, limit)
+                .changes_since_async(cursor, limit)
+                .await
                 .map_err(|e| e.to_string())?;
             Ok(json!({ "cursor": cursor, "nextCursor": next_cursor, "events": events }))
         }
@@ -245,7 +246,8 @@ async fn dispatch_tool(
             let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(25) as usize;
             let releases = state
                 .history
-                .recent_releases(limit)
+                .recent_releases_async(limit)
+                .await
                 .map_err(|e| e.to_string())?;
             Ok(json!({ "releases": releases }))
         }
@@ -264,6 +266,7 @@ async fn dispatch_tool(
                     categories: Vec::new(),
                     indexer_ids,
                     include_disabled: false,
+                    ignore_cooldown: false,
                     limit: 500,
                     bypass_cache: params.bypass_cache.unwrap_or(false),
                 })

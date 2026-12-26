@@ -41,6 +41,7 @@ const CIRCUIT_BREAKER_THRESHOLD: u32 = 4;
 const CIRCUIT_BREAKER_COOLDOWN: Duration = Duration::from_secs(90);
 const MANUAL_ATTENTION_COOLDOWN: Duration = Duration::from_secs(180);
 const LOG_RING_CAPACITY: usize = 300;
+const HISTORY_QUEUE_CAPACITY: usize = 64;
 
 struct CircuitState {
     health: TrackerHealthSnapshot,
@@ -82,7 +83,8 @@ impl Drop for InflightGuard {
 
 pub struct SearchEngine {
     store: Arc<StateStore>,
-    history: Arc<ReleaseHistoryStore>,
+    history_tx: mpsc::Sender<Vec<TrackerRelease>>,
+    history_dropped_batches: AtomicU64,
     declarative_specs: HashMap<String, DeclarativeTrackerSpec>,
     cache: Cache<String, SearchOutcome>,
     cache_hits: AtomicU64,
@@ -103,16 +105,34 @@ impl SearchEngine {
         history: Arc<ReleaseHistoryStore>,
         declarative_specs: HashMap<String, DeclarativeTrackerSpec>,
         cache_ttl_secs: u64,
+        cache_max_bytes: u64,
         search_deadline_ms: u64,
         max_concurrency: usize,
     ) -> Self {
         let cache = Cache::builder()
-            .max_capacity(1_000)
+            .weigher(|k: &String, v: &SearchOutcome| estimate_outcome_bytes(k, v))
+            .max_capacity(cache_max_bytes.max(2 * 1024 * 1024))
             .time_to_live(Duration::from_secs(cache_ttl_secs.max(10)))
             .build();
+
+        // Выделенный ограниченный воркер записи в SQLite WAL (backpressure без разрастания spawn_blocking очереди)
+        let (history_tx, mut history_rx) =
+            mpsc::channel::<Vec<TrackerRelease>>(HISTORY_QUEUE_CAPACITY);
+        std::thread::Builder::new()
+            .name("tws-history-writer".to_string())
+            .spawn(move || {
+                while let Some(batch) = history_rx.blocking_recv() {
+                    if let Err(err) = history.ingest_releases(&batch) {
+                        tracing::warn!(error = %err, "Failed to ingest releases into SQLite history");
+                    }
+                }
+            })
+            .ok();
+
         Self {
             store,
-            history,
+            history_tx,
+            history_dropped_batches: AtomicU64::new(0),
             declarative_specs,
             cache,
             cache_hits: AtomicU64::new(0),
@@ -137,6 +157,19 @@ impl SearchEngine {
             self.cache_hits.load(Ordering::Relaxed),
             self.cache_misses.load(Ordering::Relaxed),
         )
+    }
+
+    pub fn history_dropped_batches(&self) -> u64 {
+        self.history_dropped_batches.load(Ordering::Relaxed)
+    }
+
+    fn enqueue_history_batch(&self, batch: Vec<TrackerRelease>) {
+        if batch.is_empty() {
+            return;
+        }
+        if self.history_tx.try_send(batch).is_err() {
+            self.history_dropped_batches.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     pub fn started_at(&self) -> chrono::DateTime<Utc> {
@@ -290,15 +323,9 @@ impl SearchEngine {
             };
 
             let outcome = self.execute_parallel_search(&req, started).await;
-            // Записываем найденные раздачи в SQLite WAL history асинхронно (не задерживая ответ)
+            // Записываем найденные раздачи в SQLite WAL history через ограниченный фоновый воркер
             if !outcome.releases.is_empty() {
-                let hist = Arc::clone(&self.history);
-                let batch = outcome.releases.clone();
-                tokio::task::spawn_blocking(move || {
-                    if let Err(err) = hist.ingest_releases(&batch) {
-                        tracing::warn!(error = %err, "Failed to ingest releases into SQLite history");
-                    }
-                });
+                self.enqueue_history_batch(outcome.releases.clone());
             }
             // Кэшируем только полные (не обрезанные дедлайном) и непустые результаты
             if !outcome.releases.is_empty() && !outcome.partial && !req.bypass_cache {
@@ -354,11 +381,7 @@ impl SearchEngine {
                             Some(Ok((items, diag))) => {
                                 pending_meta.remove(&diag.indexer_id);
                                 if !items.is_empty() {
-                                    let hist = Arc::clone(&engine.history);
-                                    let batch = items.clone();
-                                    tokio::task::spawn_blocking(move || {
-                                        let _ = hist.ingest_releases(&batch);
-                                    });
+                                    engine.enqueue_history_batch(items.clone());
                                 }
                                 if tx.send(StreamSearchEvent::Tracker { diagnostic: diag, releases: items }).await.is_err() {
                                     join_set.abort_all();
@@ -520,8 +543,9 @@ impl SearchEngine {
     ) -> (Vec<TrackerRelease>, TrackerSearchDiagnostic) {
         let started = Instant::now();
 
-        // Cooldown check (Circuit Breaker, 429 Retry-After или ручная пауза после капчи/авторизации)
-        if !req.bypass_cache
+        // Cooldown check (Circuit Breaker, 429 Retry-After или ручная пауза после капчи/авторизации).
+        // `bypass_cache` НЕ обходит cooldown — его может игнорировать только явный админский `ignore_cooldown`.
+        if !req.ignore_cooldown
             && let Some((state, remaining_secs)) = self.active_cooldown(tracker.id).await {
                 let err_msg = match state {
                     AccessState::RateLimited => {
@@ -573,9 +597,6 @@ impl SearchEngine {
             );
         };
 
-        // Per-tracker rate limiting
-        self.acquire_rate_limit(tracker.id, tracker.rate_limit_per_min).await;
-
         let client = match self.client_pool.search_client(&tracker).await {
             Ok(c) => c,
             Err(err) => {
@@ -615,6 +636,8 @@ impl SearchEngine {
                 && auth.password.is_some()
             {
                 relogin_attempted = true;
+                self.acquire_rate_limit(tracker.id, tracker.rate_limit_per_min)
+                    .await;
                 match adapter.login(&client, mirror, &auth).await {
                     Ok(Some(cookie)) => {
                         auth.cookie = Some(cookie.clone());
@@ -632,6 +655,9 @@ impl SearchEngine {
                 }
             }
 
+            // Per-HTTP-request rate limiting перед каждым поисковым запросом к зеркалу
+            self.acquire_rate_limit(tracker.id, tracker.rate_limit_per_min)
+                .await;
             let mut attempt_res = adapter.search(&client, mirror, &tracker, &auth, req).await;
 
             // Автоматический 1× re-login при протухшей сессии (SessionExpired)
@@ -644,6 +670,8 @@ impl SearchEngine {
                 {
                     relogin_attempted = true;
                     let _ = self.store.clear_session_cookie(tracker.id).await;
+                    self.acquire_rate_limit(tracker.id, tracker.rate_limit_per_min)
+                        .await;
                     match adapter.login(&client, mirror, &auth).await {
                         Ok(Some(new_cookie)) => {
                             auth.cookie = Some(new_cookie.clone());
@@ -654,6 +682,8 @@ impl SearchEngine {
                                 format!("Session expired — auto-relogin OK via {mirror}"),
                             )
                             .await;
+                            self.acquire_rate_limit(tracker.id, tracker.rate_limit_per_min)
+                                .await;
                             attempt_res = adapter.search(&client, mirror, &tracker, &auth, req).await;
                         }
                         Ok(None) => {}
@@ -741,6 +771,8 @@ impl SearchEngine {
 
         let mut last_err = anyhow::anyhow!("No mirrors configured");
         for mirror in &tracker.mirrors {
+            self.acquire_rate_limit(tracker.id, tracker.rate_limit_per_min)
+                .await;
             match adapter.login(&client, mirror, &auth).await {
                 Ok(Some(cookie)) => {
                     self.store.save_session_cookie(tracker.id, &cookie).await?;
@@ -919,6 +951,28 @@ fn compute_session_status(tracker: &TrackerConfig, state: AccessState) -> String
     "none".to_string()
 }
 
+fn estimate_outcome_bytes(key: &str, outcome: &SearchOutcome) -> u32 {
+    let mut bytes = key.len() + std::mem::size_of::<SearchOutcome>();
+    for rel in &outcome.releases {
+        bytes += std::mem::size_of::<TrackerRelease>()
+            + rel.title.len()
+            + rel.guid.len()
+            + rel.indexer.len()
+            + rel.info_url.as_ref().map_or(0, String::len)
+            + rel.download_target.as_ref().map_or(0, String::len)
+            + rel.magnet_url.as_ref().map_or(0, String::len)
+            + rel.info_hash.as_ref().map_or(0, String::len);
+    }
+    for diag in &outcome.diagnostics {
+        bytes += std::mem::size_of::<TrackerSearchDiagnostic>()
+            + diag.slug.len()
+            + diag.name.len()
+            + diag.error.as_ref().map_or(0, String::len)
+            + diag.mirror.as_ref().map_or(0, String::len);
+    }
+    bytes.clamp(128, u32::MAX as usize) as u32
+}
+
 fn build_cache_key(req: &SearchRequest) -> String {
     let mut ids = req.indexer_ids.clone().unwrap_or_default();
     ids.sort_unstable();
@@ -953,6 +1007,7 @@ mod tests {
             history,
             HashMap::new(),
             60,
+            16 * 1024 * 1024,
             5_000,
             4,
         ));
@@ -994,6 +1049,7 @@ mod tests {
                 categories: Vec::new(),
                 indexer_ids: Some(vec![4]),
                 include_disabled: false,
+                ignore_cooldown: false,
                 limit: 10,
                 bypass_cache: true,
             })
@@ -1023,6 +1079,39 @@ mod tests {
         let health_after = engine.health_for(&tracker).await;
         assert_eq!(health_after.status, "unknown");
         assert!(health_after.retry_after_secs.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn bypass_cache_does_not_bypass_active_cooldown() {
+        let (engine, dir) = test_engine();
+        let err = TransportError::new(AccessState::RateLimited, "HTTP 429")
+            .with_status(429)
+            .with_retry_after(60);
+        engine.record_failure(1, &err, Some("https://rutor.info")).await;
+
+        let outcome = engine
+            .search(SearchRequest {
+                query: "test".to_string(),
+                imdb_id: None,
+                categories: Vec::new(),
+                indexer_ids: Some(vec![1]),
+                include_disabled: false,
+                ignore_cooldown: false,
+                limit: 10,
+                bypass_cache: true,
+            })
+            .await;
+
+        assert_eq!(outcome.diagnostics.len(), 1);
+        assert!(!outcome.diagnostics[0].ok);
+        assert_eq!(outcome.diagnostics[0].access_state, AccessState::RateLimited);
+        assert!(outcome.diagnostics[0]
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("Rate limited"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

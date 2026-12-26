@@ -1,6 +1,6 @@
 # Roadmap и план улучшений OpenStream TWS
 
-> **Текущая версия:** `v0.3.0`  
+> **Текущая версия:** `v0.3.1`  
 > **Обновлено:** 2026-12-26  
 > **Позиционирование:** *OpenStream TWS — Lightweight, API-first Torrent Discovery Engine written in Rust.*
 
@@ -60,7 +60,31 @@
 
 ---
 
-## 3. Дальнейшие идеи (после `v0.3.0`)
-- Сборка релизного Docker-образа на `musl` + `scratch` / `distroless` и автоматические сравнительные бенчмарки с Prowlarr / Jackett.
-- Публикация `openstream-release-parser` на `crates.io` и NPM/WASM.
-- Опциональная песочница WASM-адаптеров для сторонних трекер-плагинов.
+## 3. Реализовано в `v0.3.1` — Stability & Hardening
+- [x] `bypass_cache` больше не обходит cooldown / `429 Retry-After` / Circuit Breaker (отдельный `ignore_cooldown` для админ-теста).
+- [x] Валидация metadata/link-local в `validate_proxy_url` и явная модель угроз прокси-режима в `docs/ARCHITECTURE.md`.
+- [x] Устранение ложных срабатываний классификатора HTML (HTTP 200) и поддержка общих CAPTCHA-заглушек на HTTP 200.
+- [x] Double-checked locking в `ClientPool`.
+- [x] Неблокирующие `spawn_blocking` обёртки для всех чтений SQLite (HTTP, MCP, Metrics) и выделенный bounded worker (`64` батча + `tws_history_dropped_batches_total`) для записи истории.
+- [x] Per-HTTP-request rate limiting (на каждый `login` / `search` / зеркало / retry).
+- [x] Memory-weighted Moka cache (`TWS_CACHE_MAX_MB`, по умолчанию `16 MiB`).
+- [x] Полная семантическая валидация `.torrent` (BEP-3 / BEP-52).
+
+---
+
+## 4. Следующие релизы
+
+### `v0.4.0` — Advanced Transport & Sessions
+- [ ] Интерфейс внешних транспортных провайдеров (опциональный, без тяжёлых зависимостей в ядре).
+- [ ] Интерактивная ручная авторизация / удобный мастер импорта cookie и диагностика `HTTP 403`.
+- [ ] Проверка совместимости MCP с реальными клиентами (Claude Desktop, Cursor, Antigravity).
+
+### `v0.5.0` — Autonomous Release Monitoring (Tracker Feed Engine)
+- [ ] **Tracker Feed Engine:** фоновый планировщик опроса разрешённых RSS, API и страниц последних публикаций трекеров (автономное наполнение `history.db` и `/api/tws/v1/changes` без постоянных поисковых запросов от AniSync).
+- [ ] Webhooks и подписки на события изменений.
+
+### `v0.6.0` — Plugin Ecosystem
+- [ ] WASM-адаптеры для изолированных сторонних плагинов и каталог трекеров с независимым обновлением правил.
+
+### `v1.0.0` — Public Release
+- [ ] Сборка релизного Docker-образа (`musl` + минимальный runtime `≤ 50 МБ`), публикация `openstream-release-parser`, сравнительные бенчмарки с Prowlarr / Jackett и заморозка стабильного API.

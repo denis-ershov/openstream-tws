@@ -148,6 +148,9 @@ pub struct SearchRequest {
     /// По умолчанию `false` — отключённые трекеры не участвуют даже при явной передаче `indexer_ids`.
     /// Устанавливается `true` только для админского теста конкретного трекера.
     pub include_disabled: bool,
+    /// По умолчанию `false` — `bypass_cache` НЕ обходит cooldown/Circuit Breaker/429 backoff.
+    /// Устанавливается `true` только для админского ручного теста (`POST /api/admin/trackers/{id}/test`).
+    pub ignore_cooldown: bool,
     pub limit: usize,
     pub bypass_cache: bool,
 }

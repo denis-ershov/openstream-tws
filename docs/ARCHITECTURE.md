@@ -1,6 +1,6 @@
 # Архитектура OpenStream TWS
 
-> **Версия:** `0.3.0`  
+> **Версия:** `0.3.1`  
 > **Обновлено:** 2026-12-26
 
 ## 1. Назначение и границы
@@ -45,10 +45,15 @@ AniSync / Sonarr / Radarr / AI Agents (MCP) / Admin UI (RU/EN + WebMCP)
 - **Production-гейт конфигурации (`AppConfig::validate_startup`):** в production-режиме (`TWS_ENV=production` или `TWS_COOKIE_SECURE=true`) сервис отказывается запускаться со слабым/дефолтным паролем администратора или стандартным `TWS_MASTER_KEY`.
 - **Админка, сессии и доверенные прокси:** `HttpOnly; SameSite=Strict` (`Secure` при HTTPS), TTL 7 дней, защита от брутфорса (`5 попыток / 15 мин` по IP → `429 Retry-After`), обязательный `X-CSRF-Token`, проверка `ConnectInfo<SocketAddr>` против `TWS_TRUSTED_PROXIES` (по умолчанию доверяем `X-Forwarded-For` только от локальных/приватных прокси), отзыв всех сессий одной кнопкой и панель Security Posture.
 - **HTTP Security Headers & CORS:** CSP (`default-src 'self'`), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store` на `/api/*` и `/torznab/*`, строгий same-origin CORS по умолчанию (allowlist `TWS_CORS_ORIGINS`).
-- **SSRF-защита и лимиты памяти:**
-  - `SafeDnsResolver` проверяет каждый резолвленный IP против loopback / RFC1918 / link-local / CGNAT / ULA (защита от DNS rebinding);
+- **SSRF-защита, модель угроз прокси и лимиты памяти:**
+  - В прямом режиме `SafeDnsResolver` проверяет каждый резолвленный IP против loopback / RFC1918 / link-local / CGNAT / ULA (защита от DNS rebinding);
+  - **Модель угроз в режиме внешнего прокси:** при заданном `proxy_url` DNS-резолв целевых хостов выполняется прокси-сервером (для `socks5h://` и HTTP CONNECT), поэтому `SafeDnsResolver` в этом режиме отключён — внешний прокси должен быть доверенным или иметь собственные egress-правила. При сохранении `proxy_url` блокируются cloud metadata / link-local адреса (`169.254.0.0/16`, `metadata.google.internal`, `fe80::/10`), при этом разрешены локальные/Docker sidecar-прокси (например, Gluetun/Sing-box).
   - `RedirectPolicy` проверяет каждый хоп редиректа (до 5 хопов; для `/{indexerId}/download` допускаются только хосты из настроенных зеркал или `magnet:`);
-  - потоковое чтение `read_body_limited` прерывает загрузку до выделения буфера при превышении лимитов (`10 MiB` для `.torrent`, `8 MiB` для HTML) + структурная проверка bencode-словаря с ключом `info`.
+  - потоковое чтение `read_body_limited` прерывает загрузку до выделения буфера при превышении лимитов (`10 MiB` для `.torrent`, `8 MiB` для HTML) + семантическая BEP-3/BEP-52 валидация `.torrent` (словарь `info` с `name`, `piece length > 0`, корректным `pieces` и `length`/`files` либо v2 `meta version == 2` + `file tree`).
+- **Ресурсные лимиты и изоляция I/O:**
+  - Moka-кэш ограничен по оценочному объёму памяти (`TWS_CACHE_MAX_MB`, по умолчанию `16 MiB` через `.weigher(...)`);
+  - запись релизов в SQLite WAL выполняется через выделенный фоновый поток с ограниченной очередью (`64` батча, `try_send` backpressure + метрика `tws_history_dropped_batches_total`); все чтения SQLite из HTTP/MCP обработчиков выполняются через `tokio::task::spawn_blocking`;
+  - per-tracker rate limiter (`governor`) списывает токен перед каждым отдельным HTTP-запросом (`login`, `search`, зеркала, retry), а `bypass_cache=true` не обходит активный cooldown трекера (`429 Retry-After` / Circuit Breaker).
 
 ## 4. Эксплуатационные особенности
 - Один статический бинарник (со встроенным `--healthcheck` для Docker без `curl`) и встроенный SQLite (WAL) в `/data/history.db` (автоматическая ротация окна до 20 000 событий).

@@ -256,7 +256,7 @@ pub async fn overview(State(state): State<AppState>, headers: HeaderMap) -> Resp
     let api_keys = state.store.list_api_keys_public().await;
     let base_url = state.resolve_base_url(&headers);
     let (cache_hits, cache_misses) = state.engine.cache_stats();
-    let history = state.history.stats();
+    let history = state.history.stats_async().await;
 
     Json(serde_json::json!({
         "app": "OpenStream TWS",
@@ -428,6 +428,7 @@ pub async fn test_tracker(
             categories: Vec::new(),
             indexer_ids: Some(vec![id]),
             include_disabled: true,
+            ignore_cooldown: true,
             limit: 10,
             bypass_cache: true,
         })
@@ -512,6 +513,7 @@ pub async fn debug_search(
             categories: Vec::new(),
             indexer_ids,
             include_disabled: false,
+            ignore_cooldown: false,
             limit: 500,
             bypass_cache: params.bypass_cache.unwrap_or(false),
         })

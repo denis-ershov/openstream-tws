@@ -103,6 +103,7 @@ async fn main() -> anyhow::Result<()> {
         Arc::clone(&history),
         declarative_specs,
         config.cache_ttl_secs,
+        config.cache_max_bytes,
         config.search_deadline_ms,
         config.search_max_concurrency,
     ));

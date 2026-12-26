@@ -1,5 +1,5 @@
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -346,6 +346,37 @@ impl ReleaseHistoryStore {
             total_events,
             latest_cursor,
         }
+    }
+
+    /// Неблокирующий вызов `changes_since` через `tokio::task::spawn_blocking`.
+    pub async fn changes_since_async(
+        self: &Arc<Self>,
+        cursor: i64,
+        limit: usize,
+    ) -> anyhow::Result<(Vec<ReleaseEvent>, i64)> {
+        let store = Arc::clone(self);
+        tokio::task::spawn_blocking(move || store.changes_since(cursor, limit))
+            .await
+            .map_err(|e| anyhow::anyhow!("History worker join error: {e}"))?
+    }
+
+    /// Неблокирующий вызов `recent_releases` через `tokio::task::spawn_blocking`.
+    pub async fn recent_releases_async(
+        self: &Arc<Self>,
+        limit: usize,
+    ) -> anyhow::Result<Vec<RecentReleaseRecord>> {
+        let store = Arc::clone(self);
+        tokio::task::spawn_blocking(move || store.recent_releases(limit))
+            .await
+            .map_err(|e| anyhow::anyhow!("History worker join error: {e}"))?
+    }
+
+    /// Неблокирующий вызов `stats` через `tokio::task::spawn_blocking`.
+    pub async fn stats_async(self: &Arc<Self>) -> HistoryStats {
+        let store = Arc::clone(self);
+        tokio::task::spawn_blocking(move || store.stats())
+            .await
+            .unwrap_or_default()
     }
 
     #[allow(dead_code)]

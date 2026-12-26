@@ -92,6 +92,7 @@ pub async fn search(
             categories,
             indexer_ids: None,
             include_disabled: false,
+            ignore_cooldown: false,
             limit,
             bypass_cache: false,
         })

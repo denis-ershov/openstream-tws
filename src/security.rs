@@ -228,13 +228,35 @@ pub fn validate_mirror_url(raw: &str) -> anyhow::Result<String> {
 }
 
 /// Валидация URL прокси (`http`, `https`, `socks5`, `socks5h`).
+/// Разрешает локальные/Docker sidecar-прокси (напр. Gluetun), но блокирует cloud metadata / link-local адреса.
 pub fn validate_proxy_url(raw: &str) -> anyhow::Result<String> {
     let trimmed = raw.trim();
     let parsed = Url::parse(trimmed).map_err(|_| anyhow::anyhow!("Некорректный URL прокси"))?;
     match parsed.scheme() {
-        "http" | "https" | "socks5" | "socks5h" => Ok(trimmed.to_string()),
+        "http" | "https" | "socks5" | "socks5h" => {}
         s => anyhow::bail!("Недопустимая схема прокси '{s}' (разрешены http, https, socks5, socks5h)"),
     }
+    let Some(host) = parsed.host_str() else {
+        anyhow::bail!("В URL прокси отсутствует хост");
+    };
+    let host_lower = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if host_lower == "metadata.google.internal" || host_lower == "metadata.goog" {
+        anyhow::bail!("Запрещённый metadata-хост в URL прокси: {host}");
+    }
+    if let Ok(ip) = host_lower.trim_matches(&['[', ']'][..]).parse::<IpAddr>() {
+        let is_link_local = match ip {
+            IpAddr::V4(v4) => v4.is_link_local() || v4.is_unspecified() || v4.is_broadcast(),
+            IpAddr::V6(v6) => {
+                v6.is_unspecified()
+                    || ((v6.segments()[0] & 0xffc0) == 0xfe80)
+                    || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_link_local())
+            }
+        };
+        if is_link_local {
+            anyhow::bail!("Link-local / metadata IP запрещён в URL прокси: {ip}");
+        }
+    }
+    Ok(trimmed.to_string())
 }
 
 pub fn is_private_or_loopback_ip(ip: IpAddr) -> bool {
@@ -400,6 +422,15 @@ mod tests {
         assert!(validate_mirror_url("http://[::ffff:127.0.0.1]").is_err());
         assert!(validate_mirror_url("http://metadata.google.internal").is_err());
         assert!(validate_mirror_url("file:///etc/passwd").is_err());
+    }
+
+    #[test]
+    fn validates_proxy_urls_allowing_sidecar_and_blocking_metadata() {
+        assert!(validate_proxy_url("socks5h://gluetun:1080").is_ok());
+        assert!(validate_proxy_url("http://127.0.0.1:8888").is_ok());
+        assert!(validate_proxy_url("http://169.254.169.254:80").is_err());
+        assert!(validate_proxy_url("http://metadata.google.internal:80").is_err());
+        assert!(validate_proxy_url("ftp://proxy.local:21").is_err());
     }
 
     #[test]

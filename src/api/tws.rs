@@ -409,6 +409,7 @@ pub async fn search_v1(
             categories: Vec::new(),
             indexer_ids,
             include_disabled: false,
+            ignore_cooldown: false,
             limit: 500,
             bypass_cache: params.bypass_cache.unwrap_or(false),
         })
@@ -485,6 +486,7 @@ pub async fn search_stream_v1(
         categories: Vec::new(),
         indexer_ids,
         include_disabled: false,
+        ignore_cooldown: false,
         limit: 500,
         bypass_cache: params.bypass_cache.unwrap_or(false),
     });
@@ -613,7 +615,7 @@ pub async fn changes_v1(
 
     let cursor = q.cursor.unwrap_or(0).max(0);
     let limit = q.limit.unwrap_or(100).clamp(1, 500);
-    match state.history.changes_since(cursor, limit) {
+    match state.history.changes_since_async(cursor, limit).await {
         Ok((events, next_cursor)) => Json(serde_json::json!({
             "cursor": cursor,
             "nextCursor": next_cursor,
@@ -649,7 +651,7 @@ pub async fn recent_v1(
     }
 
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
-    match state.history.recent_releases(limit) {
+    match state.history.recent_releases_async(limit).await {
         Ok(releases) => Json(serde_json::json!({
             "count": releases.len(),
             "releases": releases,
@@ -679,7 +681,7 @@ pub async fn rss_v1(
     }
 
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
-    let releases = match state.history.recent_releases(limit) {
+    let releases = match state.history.recent_releases_async(limit).await {
         Ok(r) => r,
         Err(err) => return (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response(),
     };

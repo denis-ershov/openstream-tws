@@ -110,7 +110,10 @@ impl TransportError {
         }
         let msg = err.to_string();
         let lower = msg.to_lowercase();
-        let state = if lower.contains("captcha") || lower.contains("капч") || lower.contains("/ban_free/") {
+        let state = if lower.contains("captcha")
+            || lower.contains("капч")
+            || lower.contains("/ban_free/")
+        {
             AccessState::CaptchaRequired
         } else if lower.contains("session expired") {
             AccessState::SessionExpired
@@ -147,7 +150,10 @@ pub fn parse_retry_after(headers: &HeaderMap) -> Option<u64> {
         return Some(secs.clamp(5, 3600));
     }
     if let Ok(dt) = DateTime::parse_from_rfc2822(raw) {
-        let diff = dt.with_timezone(&Utc).signed_duration_since(Utc::now()).num_seconds();
+        let diff = dt
+            .with_timezone(&Utc)
+            .signed_duration_since(Utc::now())
+            .num_seconds();
         if diff > 0 {
             return Some((diff as u64).clamp(5, 3600));
         }
@@ -221,6 +227,9 @@ pub fn classify_http_response(
 }
 
 /// Классифицирует HTML-страницу, вернувшуюся с HTTP 200 (капча, JS-челлендж, протухшая сессия).
+/// Чтобы исключить ложные срабатывания на обычных страницах (например, Turnstile в форме комментариев
+/// или бейдж DDoS-Guard в футере), общие маркеры челленджа и капчи проверяются только на страницах-заглушках
+/// без признаков нормальной выдачи трекера.
 pub fn classify_html_body(
     tracker_slug: &str,
     tracker_name: &str,
@@ -229,7 +238,7 @@ pub fn classify_html_body(
 ) -> Option<TransportError> {
     let lower = html.to_lowercase();
 
-    // torrent.by антибот /ban_free/
+    // 1. Точная сигнатура антибот-страницы torrent.by (/ban_free/)
     if html.contains("/ban_free/") || html.contains("captcha_no_bd.png") {
         return Some(
             TransportError::new(
@@ -242,17 +251,7 @@ pub fn classify_html_body(
         );
     }
 
-    if has_challenge_markers(&lower) {
-        return Some(
-            TransportError::new(
-                AccessState::ChallengeRequired,
-                format!("{tracker_name} вернул страницу JS/anti-bot проверки"),
-            )
-            .with_status(200),
-        );
-    }
-
-    // Детектор протухших сессий для трекеров с авторизацией
+    // 2. Детекторы протухших сессий для трекеров с авторизацией
     if tracker_slug == "rutracker" && html.contains("login_username") && !html.contains("tor-tbl") {
         return Some(
             TransportError::new(
@@ -304,7 +303,43 @@ pub fn classify_html_body(
         );
     }
 
+    // 3. Проверка interstitial-страниц (JS challenge / CAPTCHA) на HTTP 200:
+    // срабатывает только если страница НЕ содержит признаков нормальной выдачи трекера.
+    if !looks_like_normal_tracker_page(&lower) {
+        if has_interstitial_challenge(&lower) {
+            return Some(
+                TransportError::new(
+                    AccessState::ChallengeRequired,
+                    format!("{tracker_name} вернул страницу JS/anti-bot проверки"),
+                )
+                .with_status(200),
+            );
+        }
+        if has_captcha_markers(&lower) {
+            return Some(
+                TransportError::new(
+                    AccessState::CaptchaRequired,
+                    format!("{tracker_name} запросил CAPTCHA (HTTP 200)"),
+                )
+                .with_status(200),
+            );
+        }
+    }
+
     None
+}
+
+/// Проверяет, содержит ли HTML признаки обычной выдачи трекера (раздачи/таблицы/ссылки).
+fn looks_like_normal_tracker_page(lower: &str) -> bool {
+    lower.contains("magnet:?xt=")
+        || lower.contains("viewtopic.php?t=")
+        || lower.contains("details.php?id=")
+        || lower.contains("download.php?id=")
+        || lower.contains("id=\"tor-tbl\"")
+        || lower.contains("class=\"ttable_col")
+        || lower.contains("class=\"topictitle\"")
+        || lower.contains("href=\"/torrent/")
+        || lower.contains("class=\"card\"")
 }
 
 fn has_challenge_markers(lower: &str) -> bool {
@@ -313,6 +348,17 @@ fn has_challenge_markers(lower: &str) -> bool {
         || lower.contains("challenges.cloudflare.com/turnstile")
         || (lower.contains("just a moment...") && lower.contains("cloudflare"))
         || lower.contains("ddos-guard")
+}
+
+/// Более строгий детектор JS-челленджа для страниц с HTTP 200 (интерстициал-заглушка).
+fn has_interstitial_challenge(lower: &str) -> bool {
+    lower.contains("<title>just a moment")
+        || lower.contains("<title>attention required")
+        || lower.contains("<title>ddos-guard")
+        || lower.contains("cf-browser-verification")
+        || (lower.contains("cdn-cgi/challenge-platform") && lower.len() < 96 * 1024)
+        || (lower.contains("ddos-guard") && lower.contains("checking your browser"))
+        || (lower.contains("challenges.cloudflare.com/turnstile") && lower.len() < 48 * 1024)
 }
 
 fn has_captcha_markers(lower: &str) -> bool {
@@ -356,7 +402,7 @@ mod tests {
     }
 
     #[test]
-    fn classifies_session_expired_and_captcha_html() {
+    fn classifies_session_expired_and_captcha_html_without_false_positives() {
         let rt = classify_html_body(
             "rutracker",
             "RuTracker.org",
@@ -374,5 +420,33 @@ mod tests {
         )
         .unwrap();
         assert_eq!(tb.state, AccessState::CaptchaRequired);
+
+        // Общая CAPTCHA на странице с HTTP 200 без раздач -> CaptchaRequired
+        let cap200 = classify_html_body(
+            "nnmclub",
+            "NoNaMe Club",
+            "<html><body><div class=\"g-recaptcha\"></div></body></html>",
+            false,
+        )
+        .unwrap();
+        assert_eq!(cap200.state, AccessState::CaptchaRequired);
+
+        // Обычная страница выдачи с упоминанием DDoS-Guard/Turnstile в футере НЕ даёт ложного срабатывания
+        let normal = r#"
+        <html><body>
+          <table><tr><td><a href="magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567">M</a>
+          <a href="/torrent/1/dune">Dune</a></td></tr></table>
+          <footer>Protected by ddos-guard &amp; challenges.cloudflare.com/turnstile</footer>
+        </body></html>"#;
+        assert!(classify_html_body("rutor", "RuTor", normal, false).is_none());
+
+        // Реальный Cloudflare interstitial на HTTP 200 -> ChallengeRequired
+        let cf_interstitial = "<html><head><title>Just a moment...</title></head><body><script src=\"/cdn-cgi/challenge-platform/h/b/orchestrate\"></script></body></html>";
+        assert_eq!(
+            classify_html_body("riperam", "RiperAM", cf_interstitial, false)
+                .unwrap()
+                .state,
+            AccessState::ChallengeRequired
+        );
     }
 }
