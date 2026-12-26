@@ -1,0 +1,34 @@
+# Пример декларативного YAML-адаптера для OpenStream TWS.
+# Поместите файл в <TWS_DATA_DIR>/trackers/<slug>.yaml и перезапустите сервис.
+# Зеркала автоматически проходят SSRF-валидацию (локальные/приватные IP запрещены).
+
+id: 101
+slug: my_custom_tracker
+name: My Custom Tracker
+enabled: true
+requires_auth: false
+mirrors:
+  - https://example-tracker.org
+encoding: utf-8          # utf-8 | windows-1251
+method: GET              # GET | POST
+search_path: "/search?q={query}"
+# Для POST можно указать поля формы:
+# form_fields:
+#   nm: "{query}"
+#   cat: "0"
+allow_insecure_tls: false
+timeout_secs: 12
+rate_limit_per_min: 20
+supports_imdb: false
+supports_movies: true
+supports_tv: true
+supports_anime: true
+selectors:
+  row: "table.torrents tbody tr"
+  title: "td.title a"
+  link: "td.title a"
+  download: "a.download-link"
+  magnet: "a[href^='magnet:?xt=']"
+  size: "td.size"
+  seeders: "td.seeders"
+  leechers: "td.leechers"

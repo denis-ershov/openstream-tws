@@ -422,12 +422,44 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
   gap: 14px;
 }
+.health-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.health-stat {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.health-stat .health-stat-label { font-size: 12px; color: var(--muted); }
+.health-stat .health-stat-val { font-size: 22px; font-weight: 800; line-height: 1.2; }
+.health-stat.ok .health-stat-val { color: var(--ok); }
+.health-stat.warn .health-stat-val { color: var(--warn); }
+.health-stat.err .health-stat-val { color: var(--err); }
 .tracker-card { display: flex; flex-direction: column; gap: 10px; transition: opacity 150ms ease, border-color 150ms ease; }
 .tracker-card.is-disabled { opacity: 0.72; }
 .tracker-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .tracker-head strong { min-inline-size: 0; }
 .tracker-head-right { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .tracker-meta { font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
+.tracker-caps { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+.tracker-caps .badge { font-size: 11px; padding: 1px 7px; }
+.tracker-hint {
+  font-size: 12px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--card-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+.tracker-hint.warn { border-color: rgba(251, 191, 36, 0.45); color: var(--warn-med-ink); }
+.tracker-hint.err { border-color: rgba(248, 113, 113, 0.45); color: var(--warn-high-ink); }
 .tracker-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto; padding-top: 6px; }
 
 .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }

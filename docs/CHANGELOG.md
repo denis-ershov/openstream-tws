@@ -1,5 +1,28 @@
 # Changelog
 
+## 2026-12-26 · v0.3.0 · Core Hardening, Adaptive Transport, Release Parser v2, SQLite WAL History, SSE, YAML-адаптеры, Prometheus, OpenAPI 3.1 и MCP Server
+
+- Изменённые и добавленные файлы: `Cargo.toml`, `crates/openstream-release-parser/*`, `src/transport/*`, `src/history.rs`, `src/trackers/declarative.rs`, `src/trackers/*.rs`, `src/engine.rs`, `src/storage.rs`, `src/config.rs`, `src/security.rs`, `src/models.rs`, `src/main.rs`, `src/api/mod.rs`, `src/api/tws.rs`, `src/api/admin.rs`, `src/api/prowlarr.rs`, `src/api/torznab.rs`, `src/api/metrics.rs`, `src/api/openapi.rs`, `src/api/mcp.rs`, `ui/index.html`, `ui/app.css`, `ui/app.js`, `Dockerfile`, `docker-compose.yml`, `.env.example`, `.github/workflows/ci.yml`, `README.md`, `docs/ARCHITECTURE.md`, `docs/API_ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/declarative-tracker.example.yaml`, `docs/CHANGELOG.md`.
+- **Core Hardening (P0/P1):**
+  - Cancellation-safe Singleflight (RAII `InflightGuard`, исключающий зависание ожидающих запросов при отмене ведущей задачи).
+  - Строгая SSRF-защита: `SafeDnsResolver` (блокировка DNS rebinding в loopback/private/link-local/CGNAT/ULA) и `RedirectPolicy` на каждый хоп для поиска и скачивания.
+  - Production-гейт конфигурации (`AppConfig::validate_startup` запрещает запуск со слабым паролем или стандартным `TWS_MASTER_KEY` в production) и доверенные прокси `TWS_TRUSTED_PROXIES` с `ConnectInfo<SocketAddr>`.
+  - Пул долгоживущих HTTP-клиентов `ClientPool` по трекеру (переиспользование TCP/TLS-сессий).
+  - Потоковый лимит чтения `read_body_limited` (`10 MiB` для `.torrent`, `8 MiB` для HTML) и структурная bencode-валидация `.torrent` с проверкой ключа `info`.
+  - Учёт `enabled` при явной передаче `indexer_ids` и возврат `400 Bad Request` при неизвестных `slug`/`ID` в Native API.
+  - In-memory SHA-256 индекс API-ключей в `StateStore` (`O(1)` проверка без write-lock и без AES-расшифровки).
+  - Общий бюджет времени поиска (`TWS_SEARCH_DEADLINE_MS`), `Semaphore` (`TWS_SEARCH_MAX_CONCURRENCY`) и возврат частичных результатов (`partial: true`).
+- **Adaptive Transport Engine & Tracker Health:**
+  - Типизированный `AccessState`, `ResponseClassifier`, авто-перелогин `1×` при `SessionExpired`, адаптивный `Retry-After` / cooldown backoff, новый `POST /api/admin/trackers/{id}/reset`.
+  - Сводная панель Tracker Health (`Доступны / Требуют внимания / Недоступны / Отключены`), бейджи `AccessState`, средняя латентность, статус сессии, подсказки действий и `capabilities` в Admin UI и `/api/tws/v1/trackers`.
+- **Smart Search & `openstream-release-parser` v2.0:**
+  - Парсер выделен в отдельный workspace crate `crates/openstream-release-parser`: нормализация названий, абсолютная нумерация серий аниме, релиз-группы, аудиокодеки/каналы, `PROPER`/`REPACK`/`REMUX`, явный `DynamicRange` (`SDR` vs `Unknown`), `confidence`.
+  - Стабильный `releaseId`, дедупликация по `infoHash` (`?dedupe=true`, `duplicateCount`, `altIndexers`) и SSE Streaming Search (`GET /api/tws/v1/search/stream`).
+- **Release Intelligence (SQLite WAL):** встроенное хранилище `/data/history.db`, инкрементальная лента `GET /api/tws/v1/changes?cursor=...`, `GET /api/tws/v1/recent` и `GET /api/tws/v1/rss`.
+- **Extensibility, Observability & AI:** декларативные YAML-адаптеры (`<TWS_DATA_DIR>/trackers/*.yaml`), `GET /api/tws/v1/openapi.json`, Prometheus `GET /metrics`, JSON-RPC 2.0 MCP Server (`POST /mcp`) и feature-detected WebMCP в Admin UI.
+- **CI & Docker:** `.github/workflows/ci.yml`, регрессионные HTML-фикстуры для всех 8 адаптеров, встроенный `--healthcheck` (убран `curl` из `Dockerfile`).
+- **Миграции / обратная совместимость:** все существующие эндпоинты Prowlarr, Torznab и TWS Native API v1 обратно совместимы; `history.db` создаётся автоматически при старте. В `docker-compose.yml` переменные `TWS_ADMIN_PASSWORD` и `TWS_MASTER_KEY` теперь обязательны (в production-деплое Coolify они уже заданы).
+
 ## 2026-12-26 · v0.2.2 · Фикс кеша ассетов Cloudflare (cache-busting), иконка Magnet Beacon и улучшение верстки
 
 - Изменённые и добавленные файлы: `src/api/ui.rs`, `ui/favicon.svg`, `ui/index.html`, `ui/app.css`, `ui/app.js`, `Cargo.toml`, `docs/ARCHITECTURE.md`, `docs/CHANGELOG.md`.

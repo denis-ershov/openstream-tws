@@ -59,7 +59,7 @@
           <img src="/favicon.svg?v={{V}}" alt="" class="brand-logo" width="32" height="32" aria-hidden="true" />
           <div class="brand-inline">
             <span class="brand-name">OpenStream TWS</span>
-            <span id="app-version" class="badge muted-badge">v0.2.2</span>
+            <span id="app-version" class="badge muted-badge">v0.3.0</span>
           </div>
         </a>
 
@@ -180,6 +180,10 @@
                 <input id="f-only-video" type="checkbox" checked />
                 <span data-i18n="filters.onlyVideo">Только видео</span>
               </label>
+              <label class="checkbox-inline">
+                <input id="f-dedupe" type="checkbox" />
+                <span data-i18n="filters.dedupe">Убрать дубли (infoHash)</span>
+              </label>
             </div>
             <button id="btn-reset-filters" type="button" class="btn btn-ghost btn-sm" data-i18n="filters.reset">Сбросить фильтры</button>
           </div>
@@ -197,6 +201,7 @@
           <h2><span data-i18n="trackers.title">Трекеры</span> (<span id="trackers-count">8</span>)</h2>
           <button id="btn-refresh-trackers" class="btn btn-secondary btn-sm" type="button" data-i18n="trackers.refresh">Обновить статус</button>
         </div>
+        <div id="tracker-health-summary" class="health-summary-grid"></div>
         <div id="trackers-grid" class="trackers-grid"></div>
       </section>
 
@@ -226,6 +231,33 @@
             </div>
             <p class="muted" data-i18n="clients.torznabDesc">Агрегированный Torznab XML для *arr и qBittorrent:</p>
             <pre id="snippet-torznab" class="code-box"></pre>
+          </div>
+        </div>
+
+        <div class="grid-3 mt-16">
+          <div class="card">
+            <div class="section-head">
+              <h3 data-i18n="clients.changesTitle">Changes API · SSE · RSS</h3>
+              <button class="btn btn-ghost btn-sm" data-copy-el="snippet-changes" type="button" data-i18n="actions.copy">Копировать</button>
+            </div>
+            <p class="muted" data-i18n="clients.changesDesc">Инкрементальные события (SQLite WAL), потоковый SSE-поиск и RSS:</p>
+            <pre id="snippet-changes" class="code-box"></pre>
+          </div>
+          <div class="card">
+            <div class="section-head">
+              <h3 data-i18n="clients.opsTitle">OpenAPI 3.1 &amp; Prometheus</h3>
+              <button class="btn btn-ghost btn-sm" data-copy-el="snippet-ops" type="button" data-i18n="actions.copy">Копировать</button>
+            </div>
+            <p class="muted" data-i18n="clients.opsDesc">Спецификация API и метрики мониторинга:</p>
+            <pre id="snippet-ops" class="code-box"></pre>
+          </div>
+          <div class="card">
+            <div class="section-head">
+              <h3 data-i18n="clients.mcpTitle">AI Agents (MCP Server)</h3>
+              <button class="btn btn-ghost btn-sm" data-copy-el="snippet-mcp" type="button" data-i18n="actions.copy">Копировать</button>
+            </div>
+            <p class="muted" data-i18n="clients.mcpDesc">Встроенный JSON-RPC 2.0 MCP-сервер (Streamable HTTP):</p>
+            <pre id="snippet-mcp" class="code-box"></pre>
           </div>
         </div>
 

@@ -1,12 +1,13 @@
 use reqwest::Client;
 use scraper::{Html, Selector};
 
-use crate::encoding::{decode_html, encode_query_component, TrackerEncoding};
+use crate::encoding::{encode_query_component, TrackerEncoding};
 use crate::models::{SearchRequest, TrackerConfig, TrackerRelease};
 use crate::trackers::{
-    auth_headers, extract_info_hash, infer_video_categories, parse_size_bytes, parse_u32,
-    resolve_url, BoxFuture, TrackerAdapter, TrackerAuthContext,
+    auth_headers, extract_info_hash, fetch_html_checked, infer_video_categories, parse_size_bytes,
+    parse_u32, resolve_url, BoxFuture, TrackerAdapter, TrackerAuthContext,
 };
+use crate::transport::TransportError;
 
 pub struct TorrentByAdapter;
 
@@ -34,22 +35,19 @@ impl TrackerAdapter for TorrentByAdapter {
                 format!("{base}/today/")
             };
 
-            let resp = client.get(&url).headers(auth_headers(auth)).send().await?;
-            if !resp.status().is_success() {
-                anyhow::bail!("torrent.by HTTP {}", resp.status());
-            }
-            let bytes = resp.bytes().await?;
-            let html_text = decode_html(&bytes, TrackerEncoding::Utf8);
-            if is_torrentby_captcha(&html_text) {
-                anyhow::bail!(
-                    "torrent.by запросил капчу (/ban_free/) для текущего IP — откройте https://torrent.by в браузере или укажите прокси/cookie в настройках трекера"
-                );
-            }
+            let resp = client
+                .get(&url)
+                .headers(auth_headers(auth))
+                .send()
+                .await
+                .map_err(|e| TransportError::from_reqwest(&e))?;
+            let html_text = fetch_html_checked(resp, cfg, TrackerEncoding::Utf8).await?;
             Ok(parse_torrentby_html(&html_text, base, cfg))
         })
     }
 }
 
+#[cfg(test)]
 pub fn is_torrentby_captcha(html_text: &str) -> bool {
     html_text.contains("/ban_free/") || html_text.contains("captcha_no_bd.png")
 }

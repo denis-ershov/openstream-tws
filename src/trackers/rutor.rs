@@ -1,12 +1,13 @@
 use reqwest::Client;
 use scraper::{Html, Selector};
 
-use crate::encoding::{decode_html, encode_query_component, TrackerEncoding};
+use crate::encoding::{encode_query_component, TrackerEncoding};
 use crate::models::{SearchRequest, TrackerConfig, TrackerRelease};
 use crate::trackers::{
-    auth_headers, extract_info_hash, infer_video_categories, parse_size_bytes, parse_u32,
-    resolve_url, BoxFuture, TrackerAdapter, TrackerAuthContext,
+    auth_headers, extract_info_hash, fetch_html_checked, infer_video_categories, parse_size_bytes,
+    parse_u32, resolve_url, BoxFuture, TrackerAdapter, TrackerAuthContext,
 };
+use crate::transport::TransportError;
 
 pub struct RuTorAdapter;
 
@@ -26,7 +27,10 @@ impl TrackerAdapter for RuTorAdapter {
         Box::pin(async move {
             let base = base_url.trim_end_matches('/');
             let url = if let Some(imdb) = req.imdb_id.as_deref().filter(|s| !s.trim().is_empty()) {
-                format!("{base}/search/0/0/010/0/{}", encode_query_component(imdb, TrackerEncoding::Utf8))
+                format!(
+                    "{base}/search/0/0/010/0/{}",
+                    encode_query_component(imdb, TrackerEncoding::Utf8)
+                )
             } else if !req.query.trim().is_empty() {
                 format!(
                     "{base}/search/0/0/100/0/{}",
@@ -36,12 +40,13 @@ impl TrackerAdapter for RuTorAdapter {
                 format!("{base}/")
             };
 
-            let resp = client.get(&url).headers(auth_headers(auth)).send().await?;
-            if !resp.status().is_success() {
-                anyhow::bail!("RuTor HTTP {}", resp.status());
-            }
-            let bytes = resp.bytes().await?;
-            let html_text = decode_html(&bytes, TrackerEncoding::Utf8);
+            let resp = client
+                .get(&url)
+                .headers(auth_headers(auth))
+                .send()
+                .await
+                .map_err(|e| TransportError::from_reqwest(&e))?;
+            let html_text = fetch_html_checked(resp, cfg, TrackerEncoding::Utf8).await?;
             Ok(parse_rutor_html(&html_text, base, cfg))
         })
     }
@@ -83,12 +88,11 @@ pub fn parse_rutor_html(html_text: &str, base_url: &str, cfg: &TrackerConfig) ->
         let mut size = None;
         for td in row.select(&td_sel) {
             let txt = td.text().collect::<String>();
-            if txt.contains("GB") || txt.contains("MB") || txt.contains("TB") || txt.contains("KB") {
-                if let Some(parsed) = parse_size_bytes(&txt) {
+            if (txt.contains("GB") || txt.contains("MB") || txt.contains("TB") || txt.contains("KB"))
+                && let Some(parsed) = parse_size_bytes(&txt) {
                     size = Some(parsed);
                     break;
                 }
-            }
         }
 
         let seeders = row

@@ -4,13 +4,14 @@ FROM rust:1-bookworm AS builder
 WORKDIR /app
 
 COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
 COPY src ./src
 COPY ui ./ui
 
 RUN cargo build --release --locked
 
 FROM debian:bookworm-slim AS runtime
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
 RUN useradd -m -u 1000 tws
 
 WORKDIR /app
@@ -27,6 +28,6 @@ EXPOSE 9117
 VOLUME ["/data"]
 
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
-  CMD curl -fsS http://127.0.0.1:9117/ping || exit 1
+  CMD ["/usr/local/bin/openstream-tws", "--healthcheck"]
 
 ENTRYPOINT ["/usr/local/bin/openstream-tws"]

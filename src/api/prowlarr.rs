@@ -91,6 +91,7 @@ pub async fn search(
             imdb_id,
             categories,
             indexer_ids: None,
+            include_disabled: false,
             limit,
             bypass_cache: false,
         })
@@ -134,7 +135,7 @@ pub async fn search(
                 .iter()
                 .map(|&id| ProwlarrCategoryDto {
                     id,
-                    name: if id >= 5000 && id < 6000 {
+                    name: if (5000..6000).contains(&id) {
                         "TV".to_string()
                     } else {
                         "Movies".to_string()

@@ -3,12 +3,13 @@ use reqwest::header::CONTENT_TYPE;
 use reqwest::Client;
 use scraper::{Html, Selector};
 
-use crate::encoding::{decode_html, encode_form_body, TrackerEncoding};
+use crate::encoding::{encode_form_body, TrackerEncoding};
 use crate::models::{SearchRequest, TrackerConfig, TrackerRelease};
 use crate::trackers::{
-    auth_headers, infer_video_categories, parse_size_bytes, parse_u32, resolve_url, BoxFuture,
-    TrackerAdapter, TrackerAuthContext,
+    auth_headers, fetch_html_checked, infer_video_categories, parse_size_bytes, parse_u32,
+    resolve_url, BoxFuture, TrackerAdapter, TrackerAuthContext,
 };
+use crate::transport::TransportError;
 
 pub struct NnmClubAdapter;
 
@@ -28,7 +29,11 @@ impl TrackerAdapter for NnmClubAdapter {
         Box::pin(async move {
             let base = base_url.trim_end_matches('/');
             let url = format!("{base}/forum/tracker.php");
-            let has_cookie = auth.cookie.as_deref().map(str::trim).is_some_and(|c| !c.is_empty());
+            let has_cookie = auth
+                .cookie
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|c| !c.is_empty());
             let sds = if has_cookie { "-1" } else { "4" };
 
             let body = encode_form_body(
@@ -54,12 +59,14 @@ impl TrackerAdapter for NnmClubAdapter {
                 "application/x-www-form-urlencoded".parse().unwrap(),
             );
 
-            let resp = client.post(&url).headers(headers).body(body).send().await?;
-            if !resp.status().is_success() {
-                anyhow::bail!("NoNaMe Club HTTP {}", resp.status());
-            }
-            let bytes = resp.bytes().await?;
-            let html_text = decode_html(&bytes, TrackerEncoding::Windows1251);
+            let resp = client
+                .post(&url)
+                .headers(headers)
+                .body(body)
+                .send()
+                .await
+                .map_err(|e| TransportError::from_reqwest(&e))?;
+            let html_text = fetch_html_checked(resp, cfg, TrackerEncoding::Windows1251).await?;
             Ok(parse_nnmclub_html(&html_text, base, cfg))
         })
     }
@@ -67,7 +74,9 @@ impl TrackerAdapter for NnmClubAdapter {
 
 pub fn parse_nnmclub_html(html_text: &str, base_url: &str, cfg: &TrackerConfig) -> Vec<TrackerRelease> {
     let doc = Html::parse_document(html_text);
-    let row_sel = Selector::parse("table.forumline.tablesorter > tbody > tr, table.forumline > tbody > tr").unwrap();
+    let row_sel =
+        Selector::parse("table.forumline.tablesorter > tbody > tr, table.forumline > tbody > tr")
+            .unwrap();
     let topic_sel = Selector::parse("a[href^=\"viewtopic.php?t=\"]").unwrap();
     let dl_sel = Selector::parse("a[href^=\"download.php?id=\"]").unwrap();
     let size_sel = Selector::parse("td:nth-child(6) > u, td:nth-child(6)").unwrap();
@@ -130,4 +139,42 @@ pub fn parse_nnmclub_html(html_text: &str, base_url: &str, cfg: &TrackerConfig) 
         });
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::default_trackers;
+
+    #[test]
+    fn parses_nnmclub_sample_row() {
+        let html = r#"
+        <table class="forumline tablesorter">
+          <tbody>
+            <tr>
+              <td>cat</td>
+              <td>icon</td>
+              <td><a href="viewtopic.php?t=1700001">Дюна: Часть вторая / Dune: Part Two (2024) BDRemux 2160p DV HDR10+</a></td>
+              <td>author</td>
+              <td><a href="download.php?id=999111">DL</a></td>
+              <td><u>53687091200</u> 50.00 GB</td>
+              <td class="seedmed"><b>342</b></td>
+              <td class="leechmed"><b>19</b></td>
+              <td><u>1766700000</u> 26 Дек 2025</td>
+            </tr>
+          </tbody>
+        </table>"#;
+        let cfg = default_trackers(12).into_iter().find(|t| t.slug == "nnmclub").unwrap();
+        let items = parse_nnmclub_html(html, "https://nnmclub.to", &cfg);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].guid, "https://nnmclub.to/forum/viewtopic.php?t=1700001");
+        assert_eq!(
+            items[0].download_target.as_deref(),
+            Some("https://nnmclub.to/forum/download.php?id=999111")
+        );
+        assert_eq!(items[0].size, Some(53687091200));
+        assert_eq!(items[0].seeders, Some(342));
+        assert_eq!(items[0].leechers, Some(19));
+        assert!(items[0].publish_date.is_some());
+    }
 }

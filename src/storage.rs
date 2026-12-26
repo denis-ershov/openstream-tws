@@ -1,5 +1,7 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
+use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
 
 use crate::crypto::{generate_token, SecretBox};
@@ -7,10 +9,20 @@ use crate::models::{
     default_api_scopes, ApiKeyPublicView, ApiKeyRecord, PersistedState, TrackerConfig,
 };
 
+#[derive(Debug, Clone)]
+struct CachedKeyMeta {
+    id: String,
+    scopes: Vec<String>,
+}
+
 pub struct StateStore {
     path: PathBuf,
     secret_box: SecretBox,
     inner: RwLock<PersistedState>,
+    /// In-memory SHA-256 индекс активных API-ключей для O(1) проверки без write-lock и AES-расшифровки
+    key_index: RwLock<HashMap<[u8; 32], CachedKeyMeta>>,
+    /// Отдельный лёгкий словарь последнего использования (не блокирует `PersistedState`)
+    key_last_used: RwLock<HashMap<String, DateTime<Utc>>>,
 }
 
 impl StateStore {
@@ -19,6 +31,7 @@ impl StateStore {
         master_key: &str,
         initial_api_key: Option<String>,
         default_timeout_secs: u64,
+        extra_trackers: Vec<TrackerConfig>,
     ) -> anyhow::Result<Self> {
         std::fs::create_dir_all(data_dir)?;
         let path = data_dir.join("state.json");
@@ -41,6 +54,16 @@ impl StateStore {
                 state.trackers.push(def);
             }
         }
+        // Регистрируем декларативные YAML-трекеры (если их ещё нет в state.json)
+        for extra in extra_trackers {
+            if !state
+                .trackers
+                .iter()
+                .any(|t| t.slug == extra.slug || t.id == extra.id)
+            {
+                state.trackers.push(extra);
+            }
+        }
         state.trackers.sort_by_key(|t| t.id);
 
         // Миграция старых plaintext API-ключей в зашифрованный формат `enc:v1:...`
@@ -49,11 +72,10 @@ impl StateStore {
                 let plain = rec.key.clone();
                 rec.key_prefix = make_key_prefix(&plain);
                 rec.key = secret_box.encrypt(&plain)?;
-            } else if rec.key_prefix.is_empty() {
-                if let Ok(plain) = secret_box.decrypt(&rec.key) {
+            } else if rec.key_prefix.is_empty()
+                && let Ok(plain) = secret_box.decrypt(&rec.key) {
                     rec.key_prefix = make_key_prefix(&plain);
                 }
-            }
             if rec.scopes.is_empty() {
                 rec.scopes = default_api_scopes();
             }
@@ -94,10 +116,13 @@ impl StateStore {
         }
 
         Self::write_atomic(&path, &state)?;
+        let (index, last_used) = build_key_index(&state.api_keys, &secret_box);
         let store = Self {
             path,
             secret_box,
             inner: RwLock::new(state),
+            key_index: RwLock::new(index),
+            key_last_used: RwLock::new(last_used),
         };
         Ok(store)
     }
@@ -141,37 +166,58 @@ impl StateStore {
         Ok(())
     }
 
+    pub async fn clear_session_cookie(&self, tracker_id: u32) -> anyhow::Result<()> {
+        let mut guard = self.inner.write().await;
+        if let Some(t) = guard.trackers.iter_mut().find(|t| t.id == tracker_id)
+            && t.session_cookie_enc.is_some() {
+                t.session_cookie_enc = None;
+                t.session_updated_at = None;
+                Self::write_atomic(&self.path, &guard)?;
+            }
+        Ok(())
+    }
+
     pub fn decrypt_opt(&self, enc: &Option<String>) -> Option<String> {
         enc.as_deref()
             .and_then(|v| self.secret_box.decrypt(v).ok())
             .filter(|s| !s.trim().is_empty())
     }
 
+    /// O(1) проверка API-ключа через in-memory SHA-256 индекс без захвата write-lock на PersistedState.
     pub async fn verify_api_key_with_scope(&self, candidate: &str, required_scope: Option<&str>) -> bool {
-        let mut guard = self.inner.write().await;
-        let mut matched_idx = None;
-        for (idx, rec) in guard.api_keys.iter().enumerate() {
-            if let Ok(plain) = self.secret_box.decrypt(&rec.key) {
-                if crate::security::constant_time_secret_eq(&plain, candidate) {
-                    if let Some(scope) = required_scope {
-                        if !rec.scopes.iter().any(|s| s == scope || s == "*") {
-                            return false;
-                        }
-                    }
-                    matched_idx = Some(idx);
-                    break;
+        if candidate.is_empty() {
+            return false;
+        }
+        let digest = sha256_bytes(candidate);
+        let matched_id = {
+            let index = self.key_index.read().await;
+            let Some(meta) = index.get(&digest) else {
+                return false;
+            };
+            if let Some(scope) = required_scope
+                && !meta.scopes.iter().any(|s| s == scope || s == "*") {
+                    return false;
                 }
-            }
+            meta.id.clone()
+        };
+
+        // Обновляем статистику последнего использования только раз в >= 15с, чтобы избегать contention
+        let now = Utc::now();
+        let should_update = {
+            let guard = self.key_last_used.read().await;
+            guard
+                .get(&matched_id)
+                .map(|prev| (now - *prev).num_seconds() >= 15)
+                .unwrap_or(true)
+        };
+        if should_update {
+            self.key_last_used.write().await.insert(matched_id, now);
         }
-        if let Some(idx) = matched_idx {
-            guard.api_keys[idx].last_used_at = Some(Utc::now());
-            true
-        } else {
-            false
-        }
+        true
     }
 
     pub async fn list_api_keys_public(&self) -> Vec<ApiKeyPublicView> {
+        let last_used = self.key_last_used.read().await;
         self.inner
             .read()
             .await
@@ -184,7 +230,7 @@ impl StateStore {
                 masked_key: format!("{}••••••••••••", k.key_prefix),
                 scopes: k.scopes.clone(),
                 created_at: k.created_at,
-                last_used_at: k.last_used_at,
+                last_used_at: last_used.get(&k.id).copied().or(k.last_used_at),
             })
             .collect()
     }
@@ -241,23 +287,38 @@ impl StateStore {
             name: rec.name.clone(),
             key_prefix: prefix.clone(),
             masked_key: format!("{prefix}••••••••••••"),
-            scopes: final_scopes,
+            scopes: final_scopes.clone(),
             created_at: rec.created_at,
             last_used_at: None,
         };
-        let mut guard = self.inner.write().await;
-        guard.api_keys.push(rec);
-        Self::write_atomic(&self.path, &guard)?;
+        let digest = sha256_bytes(&plain);
+        let meta = CachedKeyMeta {
+            id: rec.id.clone(),
+            scopes: final_scopes,
+        };
+        {
+            let mut guard = self.inner.write().await;
+            guard.api_keys.push(rec);
+            Self::write_atomic(&self.path, &guard)?;
+        }
+        self.key_index.write().await.insert(digest, meta);
         Ok((view, plain))
     }
 
     pub async fn delete_api_key(&self, id: &str) -> anyhow::Result<bool> {
-        let mut guard = self.inner.write().await;
-        let before = guard.api_keys.len();
-        guard.api_keys.retain(|k| k.id != id);
-        let removed = guard.api_keys.len() < before;
+        let removed = {
+            let mut guard = self.inner.write().await;
+            let before = guard.api_keys.len();
+            guard.api_keys.retain(|k| k.id != id);
+            let removed = guard.api_keys.len() < before;
+            if removed {
+                Self::write_atomic(&self.path, &guard)?;
+            }
+            removed
+        };
         if removed {
-            Self::write_atomic(&self.path, &guard)?;
+            self.key_index.write().await.retain(|_, meta| meta.id != id);
+            self.key_last_used.write().await.remove(id);
         }
         Ok(removed)
     }
@@ -269,6 +330,35 @@ impl StateStore {
         std::fs::rename(&tmp, path)?;
         Ok(())
     }
+}
+
+fn sha256_bytes(input: &str) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(input.as_bytes());
+    hasher.finalize().into()
+}
+
+fn build_key_index(
+    records: &[ApiKeyRecord],
+    secret_box: &SecretBox,
+) -> (HashMap<[u8; 32], CachedKeyMeta>, HashMap<String, DateTime<Utc>>) {
+    let mut index = HashMap::with_capacity(records.len());
+    let mut last_used = HashMap::new();
+    for rec in records {
+        if let Ok(plain) = secret_box.decrypt(&rec.key) {
+            index.insert(
+                sha256_bytes(&plain),
+                CachedKeyMeta {
+                    id: rec.id.clone(),
+                    scopes: rec.scopes.clone(),
+                },
+            );
+        }
+        if let Some(ts) = rec.last_used_at {
+            last_used.insert(rec.id.clone(), ts);
+        }
+    }
+    (index, last_used)
 }
 
 fn make_key_prefix(plain: &str) -> String {
@@ -432,4 +522,37 @@ pub fn default_trackers(default_timeout_secs: u64) -> Vec<TrackerConfig> {
             session_updated_at: None,
         },
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn api_key_hash_index_verifies_scopes_and_updates_on_create_delete() {
+        let dir = std::env::temp_dir().join(format!("tws_store_test_{}", uuid::Uuid::new_v4()));
+        let store = StateStore::load_or_init(
+            &dir,
+            "super-secret-master-key-for-unit-test",
+            Some("tws_initial_test_key_12345".to_string()),
+            12,
+            Vec::new(),
+        )
+        .unwrap();
+
+        assert!(store.verify_api_key_with_scope("tws_initial_test_key_12345", Some("search")).await);
+        assert!(!store.verify_api_key_with_scope("tws_wrong_key", Some("search")).await);
+
+        let (view, raw) = store
+            .create_api_key("Read Only".to_string(), Some(vec!["read_trackers".to_string()]))
+            .await
+            .unwrap();
+        assert!(store.verify_api_key_with_scope(&raw, Some("read_trackers")).await);
+        assert!(!store.verify_api_key_with_scope(&raw, Some("download")).await);
+
+        assert!(store.delete_api_key(&view.id).await.unwrap());
+        assert!(!store.verify_api_key_with_scope(&raw, Some("read_trackers")).await);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

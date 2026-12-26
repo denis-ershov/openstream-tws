@@ -5,9 +5,10 @@ use scraper::{Html, Selector};
 use crate::encoding::{decode_html, encode_form_body, TrackerEncoding};
 use crate::models::{SearchRequest, TrackerConfig, TrackerRelease};
 use crate::trackers::{
-    auth_headers, extract_set_cookies, infer_video_categories, parse_size_bytes, parse_u32,
-    resolve_url, BoxFuture, TrackerAdapter, TrackerAuthContext,
+    auth_headers, extract_set_cookies, fetch_html_checked, infer_video_categories,
+    parse_size_bytes, parse_u32, resolve_url, BoxFuture, TrackerAdapter, TrackerAuthContext,
 };
+use crate::transport::{read_body_limited, AccessState, TransportError, MAX_HTML_BYTES};
 
 pub struct RuTrackerAdapter;
 
@@ -24,7 +25,11 @@ impl TrackerAdapter for RuTrackerAdapter {
     ) -> BoxFuture<'a, anyhow::Result<Option<String>>> {
         Box::pin(async move {
             let (Some(user), Some(pass)) = (auth.username.as_deref(), auth.password.as_deref()) else {
-                anyhow::bail!("RuTracker requires username/password or bb_session cookie");
+                return Err(TransportError::new(
+                    AccessState::AuthenticationRequired,
+                    "RuTracker requires username/password or bb_session cookie",
+                )
+                .into());
             };
             let base = base_url.trim_end_matches('/');
             let body = encode_form_body(
@@ -40,12 +45,34 @@ impl TrackerAdapter for RuTrackerAdapter {
                 .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .body(body)
                 .send()
-                .await?;
+                .await
+                .map_err(|e| TransportError::from_reqwest(&e))?;
             let cookie = extract_set_cookies(resp.headers());
-            let bytes = resp.bytes().await?;
+            let bytes = read_body_limited(resp, MAX_HTML_BYTES).await?;
             let html = decode_html(&bytes, TrackerEncoding::Windows1251);
-            if html.contains("cap_sid") && cookie.as_deref().map(|c| !c.contains("bb_session")).unwrap_or(true) {
-                anyhow::bail!("RuTracker requested CAPTCHA — paste bb_session cookie in tracker settings");
+            if html.contains("cap_sid")
+                && cookie
+                    .as_deref()
+                    .map(|c| !c.contains("bb_session"))
+                    .unwrap_or(true)
+            {
+                return Err(TransportError::new(
+                    AccessState::CaptchaRequired,
+                    "RuTracker requested CAPTCHA — paste bb_session cookie in tracker settings",
+                )
+                .into());
+            }
+            if cookie
+                .as_deref()
+                .map(|c| !c.contains("bb_session"))
+                .unwrap_or(true)
+                && html.contains("login_username")
+            {
+                return Err(TransportError::new(
+                    AccessState::AuthenticationRequired,
+                    "RuTracker login rejected (check credentials)",
+                )
+                .into());
             }
             Ok(cookie)
         })
@@ -71,21 +98,24 @@ impl TrackerAdapter for RuTrackerAdapter {
                 CONTENT_TYPE,
                 "application/x-www-form-urlencoded".parse().unwrap(),
             );
-            let resp = client.post(&url).headers(headers).body(body).send().await?;
-            if !resp.status().is_success() {
-                anyhow::bail!("RuTracker HTTP {}", resp.status());
-            }
-            let bytes = resp.bytes().await?;
-            let html_text = decode_html(&bytes, TrackerEncoding::Windows1251);
-            if html_text.contains("login_username") && !html_text.contains("tor-tbl") {
-                anyhow::bail!("RuTracker session expired (login required)");
-            }
+            let resp = client
+                .post(&url)
+                .headers(headers)
+                .body(body)
+                .send()
+                .await
+                .map_err(|e| TransportError::from_reqwest(&e))?;
+            let html_text = fetch_html_checked(resp, cfg, TrackerEncoding::Windows1251).await?;
             Ok(parse_rutracker_html(&html_text, base, cfg))
         })
     }
 }
 
-pub fn parse_rutracker_html(html_text: &str, base_url: &str, cfg: &TrackerConfig) -> Vec<TrackerRelease> {
+pub fn parse_rutracker_html(
+    html_text: &str,
+    base_url: &str,
+    cfg: &TrackerConfig,
+) -> Vec<TrackerRelease> {
     let doc = Html::parse_document(html_text);
     let row_sel = Selector::parse("table#tor-tbl > tbody > tr").unwrap();
     let topic_sel = Selector::parse("a.tLink, a[href*=\"viewtopic.php?t=\"]").unwrap();
@@ -137,4 +167,36 @@ pub fn parse_rutracker_html(html_text: &str, base_url: &str, cfg: &TrackerConfig
         });
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::default_trackers;
+
+    #[test]
+    fn parses_rutracker_sample_row() {
+        let html = r#"
+        <table id="tor-tbl">
+          <tbody>
+            <tr>
+              <td><a class="tLink" href="viewtopic.php?t=6543210">Провожающая в последний путь Фрирен / Sousou no Frieren [TV] [1-28 из 28] [RUS(int), JAP+Sub] [2023, BDRip 1080p]</a></td>
+              <td><a class="tr-dl" href="dl.php?t=6543210">24.6 GB ↓</a></td>
+              <td><b class="seedmed">890</b></td>
+              <td class="leechmed">41</td>
+            </tr>
+          </tbody>
+        </table>"#;
+        let cfg = default_trackers(12).into_iter().find(|t| t.slug == "rutracker").unwrap();
+        let items = parse_rutracker_html(html, "https://rutracker.org", &cfg);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].guid, "https://rutracker.org/forum/viewtopic.php?t=6543210");
+        assert_eq!(
+            items[0].download_target.as_deref(),
+            Some("https://rutracker.org/forum/dl.php?t=6543210")
+        );
+        assert_eq!(items[0].seeders, Some(890));
+        assert_eq!(items[0].leechers, Some(41));
+        assert!(items[0].size.unwrap() > 24_000_000_000);
+    }
 }

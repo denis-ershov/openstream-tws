@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::{Duration, Instant};
 
 use axum::http::header::{
@@ -20,6 +20,60 @@ use crate::models::TrackerConfig;
 
 const LOGIN_WINDOW: Duration = Duration::from_secs(15 * 60);
 const MAX_LOGIN_FAILURES: u32 = 5;
+
+/// Компактная подсеть IP/CIDR (без внешних зависимостей) для `TWS_TRUSTED_PROXIES`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IpNet {
+    addr: IpAddr,
+    prefix: u8,
+}
+
+impl IpNet {
+    pub fn parse(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        if let Some((ip_part, prefix_part)) = trimmed.split_once('/') {
+            let addr: IpAddr = ip_part.trim().parse().ok()?;
+            let max_bits = match addr {
+                IpAddr::V4(_) => 32,
+                IpAddr::V6(_) => 128,
+            };
+            let prefix: u8 = prefix_part.trim().parse().ok()?;
+            if prefix > max_bits {
+                return None;
+            }
+            Some(Self { addr, prefix })
+        } else {
+            let addr: IpAddr = trimmed.parse().ok()?;
+            let prefix = match addr {
+                IpAddr::V4(_) => 32,
+                IpAddr::V6(_) => 128,
+            };
+            Some(Self { addr, prefix })
+        }
+    }
+
+    pub fn contains(&self, candidate: IpAddr) -> bool {
+        match (self.addr, candidate) {
+            (IpAddr::V4(net), IpAddr::V4(ip)) => {
+                if self.prefix == 0 {
+                    return true;
+                }
+                let mask = u32::MAX.checked_shl(32 - u32::from(self.prefix)).unwrap_or(0);
+                (u32::from(net) & mask) == (u32::from(ip) & mask)
+            }
+            (IpAddr::V6(net), IpAddr::V6(ip)) => {
+                if self.prefix == 0 {
+                    return true;
+                }
+                let mask = u128::MAX
+                    .checked_shl(128 - u32::from(self.prefix))
+                    .unwrap_or(0);
+                (u128::from(net) & mask) == (u128::from(ip) & mask)
+            }
+            _ => false,
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 struct LoginAttemptBucket {
@@ -43,13 +97,11 @@ impl LoginRateLimiter {
     pub async fn check_locked(&self, ip: &str) -> Option<u64> {
         let now = Instant::now();
         let guard = self.buckets.read().await;
-        if let Some(bucket) = guard.get(ip) {
-            if let Some(until) = bucket.locked_until {
-                if until > now {
+        if let Some(bucket) = guard.get(ip)
+            && let Some(until) = bucket.locked_until
+                && until > now {
                     return Some(until.duration_since(now).as_secs().max(1));
                 }
-            }
-        }
         None
     }
 
@@ -95,28 +147,73 @@ pub fn constant_time_secret_eq(a: &str, b: &str) -> bool {
     constant_time_eq(&hex::encode(ha), &hex::encode(hb))
 }
 
-/// Извлечение клиентского IP для аудита и rate-limit.
-pub fn extract_client_ip(headers: &HeaderMap, trust_proxy: bool) -> String {
-    if trust_proxy {
+/// Извлечение клиентского IP с учётом доверия к прокси (`peer_ip` проверяется через `config.is_trusted_proxy_peer`).
+pub fn extract_client_ip(headers: &HeaderMap, peer_ip: Option<IpAddr>, config: &AppConfig) -> String {
+    let trust_forwarded = peer_ip
+        .map(|ip| config.is_trusted_proxy_peer(ip))
+        .unwrap_or(config.trust_proxy);
+
+    if trust_forwarded {
+        // Cloudflare / reverse proxy реальный IP
+        if let Some(cf) = headers
+            .get("cf-connecting-ip")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .and_then(|s| s.parse::<IpAddr>().ok())
+        {
+            return cf.to_string();
+        }
         if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-            if let Some(first) = xff.split(',').next().map(str::trim).filter(|s| !s.is_empty()) {
+            // Идём справа налево и берём первый недоверенный валидный IP, чтобы клиент не мог подменить левую часть заголовка
+            let ips: Vec<IpAddr> = xff
+                .split(',')
+                .map(str::trim)
+                .filter_map(|s| s.parse::<IpAddr>().ok())
+                .collect();
+            if let Some(client) = ips.iter().rev().find(|ip| !config.is_trusted_proxy_peer(**ip)) {
+                return client.to_string();
+            }
+            if let Some(first) = ips.first() {
                 return first.to_string();
             }
         }
-        if let Some(xri) = headers.get("x-real-ip").and_then(|v| v.to_str().ok()) {
-            let trimmed = xri.trim();
-            if !trimmed.is_empty() {
-                return trimmed.to_string();
-            }
+        if let Some(xri) = headers
+            .get("x-real-ip")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .and_then(|s| s.parse::<IpAddr>().ok())
+        {
+            return xri.to_string();
         }
     }
-    "local".to_string()
+    peer_ip
+        .map(|ip| ip.to_string())
+        .unwrap_or_else(|| "local".to_string())
+}
+
+/// Проверяет, является ли хост запрещённым локальным/внутренним именем или IP.
+pub fn is_forbidden_host(host: &str) -> bool {
+    let host_lower = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if host_lower.is_empty()
+        || host_lower == "localhost"
+        || host_lower.ends_with(".localhost")
+        || host_lower.ends_with(".local")
+        || host_lower.ends_with(".internal")
+        || host_lower == "metadata.google.internal"
+    {
+        return true;
+    }
+    if let Ok(ip) = host_lower.trim_matches(&['[', ']'][..]).parse::<IpAddr>() {
+        return is_forbidden_ip(ip);
+    }
+    false
 }
 
 /// Валидация URL зеркала трекера (защита от SSRF к loopback / link-local / private сетям).
 pub fn validate_mirror_url(raw: &str) -> anyhow::Result<String> {
     let trimmed = raw.trim().trim_end_matches('/');
-    let parsed = Url::parse(trimmed).map_err(|_| anyhow::anyhow!("Некорректный URL зеркала: {trimmed}"))?;
+    let parsed =
+        Url::parse(trimmed).map_err(|_| anyhow::anyhow!("Некорректный URL зеркала: {trimmed}"))?;
     match parsed.scheme() {
         "http" | "https" => {}
         s => anyhow::bail!("Недопустимая схема зеркала '{s}' (разрешены только http/https)"),
@@ -124,18 +221,8 @@ pub fn validate_mirror_url(raw: &str) -> anyhow::Result<String> {
     let Some(host) = parsed.host_str() else {
         anyhow::bail!("В URL зеркала отсутствует хост: {trimmed}");
     };
-    let host_lower = host.to_ascii_lowercase();
-    if host_lower == "localhost"
-        || host_lower.ends_with(".localhost")
-        || host_lower.ends_with(".local")
-        || host_lower.ends_with(".internal")
-    {
-        anyhow::bail!("Локальные хосты запрещены для зеркал трекеров: {host}");
-    }
-    if let Ok(ip) = host.trim_matches(&['[', ']'][..]).parse::<IpAddr>() {
-        if is_forbidden_ip(ip) {
-            anyhow::bail!("Внутренние и loopback IP-адреса запрещены для зеркал: {ip}");
-        }
+    if is_forbidden_host(host) {
+        anyhow::bail!("Локальные и внутренние хосты/IP запрещены для зеркал трекеров: {host}");
     }
     Ok(trimmed.to_string())
 }
@@ -150,23 +237,50 @@ pub fn validate_proxy_url(raw: &str) -> anyhow::Result<String> {
     }
 }
 
-fn is_forbidden_ip(ip: IpAddr) -> bool {
+pub fn is_private_or_loopback_ip(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(v4) => {
-            v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || v4.is_broadcast()
-                || v4.is_unspecified()
-                || (v4.octets()[0] == 100 && (v4.octets()[1] & 0b1100_0000) == 64) // CGNAT 100.64.0.0/10
-        }
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
         IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return mapped.is_loopback() || mapped.is_private() || mapped.is_link_local();
+            }
             v6.is_loopback()
-                || v6.is_unspecified()
-                || ((v6.segments()[0] & 0xfe00) == 0xfc00) // ULA fc00::/7
-                || ((v6.segments()[0] & 0xffc0) == 0xfe80) // link-local fe80::/10
+                || ((v6.segments()[0] & 0xfe00) == 0xfc00)
+                || ((v6.segments()[0] & 0xffc0) == 0xfe80)
         }
     }
+}
+
+pub fn is_forbidden_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_forbidden_v4(v4),
+        IpAddr::V6(v6) => is_forbidden_v6(v6),
+    }
+}
+
+fn is_forbidden_v4(v4: Ipv4Addr) -> bool {
+    let oct = v4.octets();
+    v4.is_loopback()
+        || v4.is_private()
+        || v4.is_link_local()
+        || v4.is_broadcast()
+        || v4.is_unspecified()
+        || v4.is_multicast()
+        || v4.is_documentation()
+        || (oct[0] == 0) // 0.0.0.0/8
+        || (oct[0] == 100 && (oct[1] & 0b1100_0000) == 64) // CGNAT 100.64.0.0/10
+        || (oct[0] == 198 && (oct[1] == 18 || oct[1] == 19)) // Benchmark 198.18.0.0/15
+}
+
+fn is_forbidden_v6(v6: Ipv6Addr) -> bool {
+    if let Some(mapped) = v6.to_ipv4_mapped() {
+        return is_forbidden_v4(mapped);
+    }
+    v6.is_loopback()
+        || v6.is_unspecified()
+        || v6.is_multicast()
+        || ((v6.segments()[0] & 0xfe00) == 0xfc00) // ULA fc00::/7
+        || ((v6.segments()[0] & 0xffc0) == 0xfe80) // link-local fe80::/10
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -196,11 +310,7 @@ pub fn evaluate_security_posture(
 ) -> SecurityPosture {
     let mut warnings = Vec::new();
 
-    if matches!(
-        config.admin_password.as_str(),
-        "admin" | "password" | "changeme" | "123456" | "change-me-strong-password"
-    ) || config.admin_password.len() < 8
-    {
+    if config.admin_password_is_weak() {
         warnings.push(SecurityWarning {
             code: "weak_admin_password".to_string(),
             severity: "high".to_string(),
@@ -287,7 +397,38 @@ mod tests {
         assert!(validate_mirror_url("http://169.254.169.254/latest/meta-data").is_err());
         assert!(validate_mirror_url("http://localhost:3000").is_err());
         assert!(validate_mirror_url("http://192.168.1.1").is_err());
+        assert!(validate_mirror_url("http://[::ffff:127.0.0.1]").is_err());
+        assert!(validate_mirror_url("http://metadata.google.internal").is_err());
         assert!(validate_mirror_url("file:///etc/passwd").is_err());
+    }
+
+    #[test]
+    fn parses_ip_nets_correctly() {
+        let net = IpNet::parse("172.16.0.0/12").unwrap();
+        assert!(net.contains("172.18.0.5".parse().unwrap()));
+        assert!(!net.contains("172.32.0.1".parse().unwrap()));
+
+        let single = IpNet::parse("127.0.0.1").unwrap();
+        assert!(single.contains("127.0.0.1".parse().unwrap()));
+        assert!(!single.contains("127.0.0.2".parse().unwrap()));
+    }
+
+    #[test]
+    fn ignores_spoofed_xff_from_untrusted_peer() {
+        let mut cfg = AppConfig::from_env();
+        cfg.trust_proxy = true;
+        cfg.trusted_proxies = vec![IpNet::parse("172.16.0.0/12").unwrap()];
+
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", HeaderValue::from_static("1.2.3.4"));
+
+        // Публичный клиент напрямую — XFF игнорируется
+        let peer_pub: IpAddr = "203.0.113.5".parse().unwrap();
+        assert_eq!(extract_client_ip(&headers, Some(peer_pub), &cfg), "203.0.113.5");
+
+        // Запрос пришёл от доверенного прокси — берём XFF
+        let peer_proxy: IpAddr = "172.18.0.10".parse().unwrap();
+        assert_eq!(extract_client_ip(&headers, Some(peer_proxy), &cfg), "1.2.3.4");
     }
 
     #[tokio::test]

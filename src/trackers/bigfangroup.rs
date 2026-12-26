@@ -1,12 +1,13 @@
 use reqwest::Client;
 use scraper::{Html, Selector};
 
-use crate::encoding::{decode_html, encode_query_component, TrackerEncoding};
+use crate::encoding::{encode_query_component, TrackerEncoding};
 use crate::models::{SearchRequest, TrackerConfig, TrackerRelease};
 use crate::trackers::{
-    auth_headers, infer_video_categories, parse_size_bytes, parse_u32, resolve_url, BoxFuture,
-    TrackerAdapter, TrackerAuthContext,
+    auth_headers, fetch_html_checked, infer_video_categories, parse_size_bytes, parse_u32,
+    resolve_url, BoxFuture, TrackerAdapter, TrackerAuthContext,
 };
+use crate::transport::TransportError;
 
 pub struct BigFanGroupAdapter;
 
@@ -26,19 +27,25 @@ impl TrackerAdapter for BigFanGroupAdapter {
         Box::pin(async move {
             let base = base_url.trim_end_matches('/');
             let q = encode_query_component(req.query.trim(), TrackerEncoding::Windows1251);
-            let url = format!("{base}/browse.php?ajax=1&search={q}&cat=0&incldead=1&year=0&format=0");
-            let resp = client.get(&url).headers(auth_headers(auth)).send().await?;
-            if !resp.status().is_success() {
-                anyhow::bail!("BigFANGroup HTTP {}", resp.status());
-            }
-            let bytes = resp.bytes().await?;
-            let html_text = decode_html(&bytes, TrackerEncoding::Windows1251);
+            let url =
+                format!("{base}/browse.php?ajax=1&search={q}&cat=0&incldead=1&year=0&format=0");
+            let resp = client
+                .get(&url)
+                .headers(auth_headers(auth))
+                .send()
+                .await
+                .map_err(|e| TransportError::from_reqwest(&e))?;
+            let html_text = fetch_html_checked(resp, cfg, TrackerEncoding::Windows1251).await?;
             Ok(parse_bigfangroup_html(&html_text, base, cfg))
         })
     }
 }
 
-pub fn parse_bigfangroup_html(html_text: &str, base_url: &str, cfg: &TrackerConfig) -> Vec<TrackerRelease> {
+pub fn parse_bigfangroup_html(
+    html_text: &str,
+    base_url: &str,
+    cfg: &TrackerConfig,
+) -> Vec<TrackerRelease> {
     let doc = Html::parse_document(html_text);
     let row_sel = Selector::parse("tbody#highlighted > tr, table tr").unwrap();
     let details_sel = Selector::parse("a[href^=\"details.php?id=\"]").unwrap();
@@ -57,7 +64,10 @@ pub fn parse_bigfangroup_html(html_text: &str, base_url: &str, cfg: &TrackerConf
         }
         let href = details_el.value().attr("href").unwrap_or_default();
         let guid = resolve_url(base_url, href);
-        let download_target = Some(resolve_url(base_url, &href.replace("details.php", "download.php")));
+        let download_target = Some(resolve_url(
+            base_url,
+            &href.replace("details.php", "download.php"),
+        ));
 
         let size = row
             .select(&size_sel)
@@ -91,4 +101,40 @@ pub fn parse_bigfangroup_html(html_text: &str, base_url: &str, cfg: &TrackerConf
         });
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::default_trackers;
+
+    #[test]
+    fn parses_bigfangroup_sample_row() {
+        let html = r#"
+        <table>
+          <tbody id="highlighted">
+            <tr>
+              <td>cat</td>
+              <td><a href="details.php?id=88421">Человек-бензопила / Chainsaw Man S01E01-12 (2022) BDRip 1080p AniLibria</a></td>
+              <td>c3</td>
+              <td>c4</td>
+              <td>c5</td>
+              <td>14.5 GB</td>
+              <td>64</td>
+              <td>3</td>
+            </tr>
+          </tbody>
+        </table>"#;
+        let cfg = default_trackers(12).into_iter().find(|t| t.slug == "bigfangroup").unwrap();
+        let items = parse_bigfangroup_html(html, "https://bigfangroup.org", &cfg);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].guid, "https://bigfangroup.org/details.php?id=88421");
+        assert_eq!(
+            items[0].download_target.as_deref(),
+            Some("https://bigfangroup.org/download.php?id=88421")
+        );
+        assert_eq!(items[0].seeders, Some(64));
+        assert_eq!(items[0].leechers, Some(3));
+        assert_eq!(items[0].categories, vec![5000]);
+    }
 }

@@ -1,6 +1,8 @@
-use axum::extract::{Path, Query, State};
+use std::net::SocketAddr;
+
+use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::header::{RETRY_AFTER, SET_COOKIE};
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::http::{Extensions, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
@@ -64,6 +66,7 @@ fn auth_err(status: StatusCode) -> Response {
 
 async fn to_public_view(state: &AppState, t: TrackerConfig) -> TrackerPublicView {
     let health = state.engine.health_for(&t).await;
+    let capabilities = state.engine.capabilities_for(&t.slug);
     TrackerPublicView {
         id: t.id,
         slug: t.slug,
@@ -80,6 +83,7 @@ async fn to_public_view(state: &AppState, t: TrackerConfig) -> TrackerPublicView
         has_cookie: t.cookie_enc.is_some(),
         has_session: t.session_cookie_enc.is_some(),
         session_updated_at: t.session_updated_at,
+        capabilities,
         health,
     }
 }
@@ -87,9 +91,13 @@ async fn to_public_view(state: &AppState, t: TrackerConfig) -> TrackerPublicView
 pub async fn login(
     State(state): State<AppState>,
     headers: HeaderMap,
+    extensions: Extensions,
     Json(body): Json<LoginBody>,
 ) -> Response {
-    let ip = extract_client_ip(&headers, state.config.trust_proxy);
+    let peer_ip = extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ci| ci.0.ip());
+    let ip = extract_client_ip(&headers, peer_ip, &state.config);
     if let Some(retry_after) = state.login_limiter.check_locked(&ip).await {
         let mut resp_headers = HeaderMap::new();
         if let Ok(val) = HeaderValue::from_str(&retry_after.to_string()) {
@@ -247,6 +255,8 @@ pub async fn overview(State(state): State<AppState>, headers: HeaderMap) -> Resp
     }
     let api_keys = state.store.list_api_keys_public().await;
     let base_url = state.resolve_base_url(&headers);
+    let (cache_hits, cache_misses) = state.engine.cache_stats();
+    let history = state.history.stats();
 
     Json(serde_json::json!({
         "app": "OpenStream TWS",
@@ -254,7 +264,10 @@ pub async fn overview(State(state): State<AppState>, headers: HeaderMap) -> Resp
         "startedAt": state.engine.started_at(),
         "baseUrl": base_url,
         "cacheEntries": state.engine.cache_entry_count(),
+        "cacheHits": cache_hits,
+        "cacheMisses": cache_misses,
         "cacheTtlSecs": state.config.cache_ttl_secs,
+        "history": history,
         "trackers": views,
         "apiKeysCount": api_keys.len(),
         "defaultApiKeyMask": state.store.first_api_key_prefix().await,
@@ -335,11 +348,10 @@ pub async fn update_tracker(
             if let Some(enabled) = body.enabled {
                 t.enabled = enabled;
             }
-            if let Some(cleaned) = validated_mirrors {
-                if !cleaned.is_empty() {
+            if let Some(cleaned) = validated_mirrors
+                && !cleaned.is_empty() {
                     t.mirrors = cleaned;
                 }
-            }
             if let Some(proxy_opt) = validated_proxy {
                 t.proxy_url = proxy_opt;
             }
@@ -378,6 +390,7 @@ pub async fn update_tracker(
 
     match updated {
         Ok(Some(tracker)) => {
+            state.engine.evict_client(id).await;
             state.engine.reset_circuit(id).await;
             state
                 .engine
@@ -414,6 +427,7 @@ pub async fn test_tracker(
             imdb_id: None,
             categories: Vec::new(),
             indexer_ids: Some(vec![id]),
+            include_disabled: true,
             limit: 10,
             bypass_cache: true,
         })
@@ -445,6 +459,29 @@ pub async fn relogin_tracker(
     }
 }
 
+pub async fn reset_tracker(
+    State(state): State<AppState>,
+    Path(id): Path<u32>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(code) = state.verify_admin_csrf(&headers).await {
+        return auth_err(code);
+    }
+    let Some(tracker) = state.store.get_tracker_by_id(id).await else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "Tracker not found" })),
+        )
+            .into_response();
+    };
+    state.engine.reset_circuit(id).await;
+    state
+        .engine
+        .push_log("info", &tracker.slug, "Tracker cooldown reset manually")
+        .await;
+    Json(to_public_view(&state, tracker).await).into_response()
+}
+
 pub async fn debug_search(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -454,7 +491,18 @@ pub async fn debug_search(
         return unauthorized();
     }
     let query = params.q.clone().unwrap_or_default().trim().to_string();
-    let indexer_ids = resolve_tracker_ids(&state, &params.trackers).await;
+    let indexer_ids = match resolve_tracker_ids(&state, &params.trackers).await {
+        Ok(ids) => ids,
+        Err(unknown) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": format!("Unknown tracker(s): {}", unknown.join(", "))
+                })),
+            )
+                .into_response();
+        }
+    };
 
     let outcome = state
         .engine
@@ -463,6 +511,7 @@ pub async fn debug_search(
             imdb_id: params.imdb_id.clone().filter(|s| !s.trim().is_empty()),
             categories: Vec::new(),
             indexer_ids,
+            include_disabled: false,
             limit: 500,
             bypass_cache: params.bypass_cache.unwrap_or(false),
         })
@@ -478,6 +527,7 @@ pub async fn debug_search(
         total_before_filter,
         total,
         from_cache: outcome.from_cache,
+        partial: outcome.partial,
         latency_ms: outcome.total_latency_ms,
         diagnostics: outcome.diagnostics,
         releases,

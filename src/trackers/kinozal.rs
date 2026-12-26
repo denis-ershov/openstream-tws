@@ -5,9 +5,11 @@ use scraper::{Html, Selector};
 use crate::encoding::{decode_html, encode_form_body, encode_query_component, TrackerEncoding};
 use crate::models::{DownloadArtifact, SearchRequest, TrackerConfig, TrackerRelease};
 use crate::trackers::{
-    auth_headers, default_download, extract_info_hash, extract_set_cookies, infer_video_categories,
-    parse_size_bytes, parse_u32, resolve_url, BoxFuture, TrackerAdapter, TrackerAuthContext,
+    auth_headers, default_download, extract_info_hash, extract_set_cookies, fetch_html_checked,
+    infer_video_categories, parse_size_bytes, parse_u32, resolve_url, BoxFuture, TrackerAdapter,
+    TrackerAuthContext,
 };
+use crate::transport::{read_body_limited, AccessState, TransportError, MAX_HTML_BYTES};
 
 pub struct KinozalAdapter;
 
@@ -24,7 +26,11 @@ impl TrackerAdapter for KinozalAdapter {
     ) -> BoxFuture<'a, anyhow::Result<Option<String>>> {
         Box::pin(async move {
             let (Some(user), Some(pass)) = (auth.username.as_deref(), auth.password.as_deref()) else {
-                anyhow::bail!("Kinozal requires username and password (or manual cookie)");
+                return Err(TransportError::new(
+                    AccessState::AuthenticationRequired,
+                    "Kinozal requires username and password (or manual cookie)",
+                )
+                .into());
             };
             let base = base_url.trim_end_matches('/');
             let body = encode_form_body(
@@ -36,12 +42,17 @@ impl TrackerAdapter for KinozalAdapter {
                 .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .body(body)
                 .send()
-                .await?;
+                .await
+                .map_err(|e| TransportError::from_reqwest(&e))?;
             let cookie = extract_set_cookies(resp.headers());
-            let bytes = resp.bytes().await?;
+            let bytes = read_body_limited(resp, MAX_HTML_BYTES).await?;
             let html = decode_html(&bytes, TrackerEncoding::Windows1251);
             if html.contains("Неверный логин") || html.contains("div class=\"red\"") {
-                anyhow::bail!("Kinozal login rejected");
+                return Err(TransportError::new(
+                    AccessState::AuthenticationRequired,
+                    "Kinozal login rejected",
+                )
+                .into());
             }
             Ok(cookie)
         })
@@ -59,12 +70,13 @@ impl TrackerAdapter for KinozalAdapter {
             let base = base_url.trim_end_matches('/');
             let q = encode_query_component(req.query.trim(), TrackerEncoding::Windows1251);
             let url = format!("{base}/browse.php?s={q}&g=0&c=0&v=0&d=0&w=0&t=0&f=0");
-            let resp = client.get(&url).headers(auth_headers(auth)).send().await?;
-            if !resp.status().is_success() {
-                anyhow::bail!("Kinozal HTTP {}", resp.status());
-            }
-            let bytes = resp.bytes().await?;
-            let html_text = decode_html(&bytes, TrackerEncoding::Windows1251);
+            let resp = client
+                .get(&url)
+                .headers(auth_headers(auth))
+                .send()
+                .await
+                .map_err(|e| TransportError::from_reqwest(&e))?;
+            let html_text = fetch_html_checked(resp, cfg, TrackerEncoding::Windows1251).await?;
             Ok(parse_kinozal_html(&html_text, base, cfg))
         })
     }
@@ -78,13 +90,17 @@ impl TrackerAdapter for KinozalAdapter {
     ) -> BoxFuture<'a, anyhow::Result<DownloadArtifact>> {
         Box::pin(async move {
             // Kinozal (M) умеет отдавать infoHash через get_srv_details.php?action=2&id=<id>
-            if let Ok(parsed) = url::Url::parse(&resolve_url(base_url, target)) {
-                if let Some((_, id)) = parsed.query_pairs().find(|(k, _)| k == "id") {
+            if let Ok(parsed) = url::Url::parse(&resolve_url(base_url, target))
+                && let Some((_, id)) = parsed.query_pairs().find(|(k, _)| k == "id") {
                     let base = base_url.trim_end_matches('/');
                     let details_url = format!("{base}/get_srv_details.php?action=2&id={id}");
-                    if let Ok(resp) = client.get(&details_url).headers(auth_headers(auth)).send().await {
-                        if resp.status().is_success() {
-                            if let Ok(bytes) = resp.bytes().await {
+                    if let Ok(resp) = client
+                        .get(&details_url)
+                        .headers(auth_headers(auth))
+                        .send()
+                        .await
+                        && resp.status().is_success()
+                            && let Ok(bytes) = read_body_limited(resp, MAX_HTML_BYTES).await {
                                 let html = decode_html(&bytes, TrackerEncoding::Windows1251);
                                 if let Some(hash) = extract_info_hash(&html) {
                                     return Ok(DownloadArtifact::Magnet(format!(
@@ -92,10 +108,7 @@ impl TrackerAdapter for KinozalAdapter {
                                     )));
                                 }
                             }
-                        }
-                    }
                 }
-            }
             default_download(client, base_url, auth, target).await
         })
     }
@@ -120,7 +133,10 @@ pub fn parse_kinozal_html(html_text: &str, base_url: &str, cfg: &TrackerConfig) 
         }
         let href = link_el.value().attr("href").unwrap_or_default();
         let guid = resolve_url(base_url, href);
-        let download_target = Some(resolve_url(base_url, &href.replace("details.php", "download.php")));
+        let download_target = Some(resolve_url(
+            base_url,
+            &href.replace("details.php", "download.php"),
+        ));
 
         let size = row
             .select(&size_sel)
@@ -154,4 +170,38 @@ pub fn parse_kinozal_html(html_text: &str, base_url: &str, cfg: &TrackerConfig) 
         });
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::default_trackers;
+
+    #[test]
+    fn parses_kinozal_sample_row() {
+        let html = r#"
+        <table>
+          <tbody>
+            <tr>
+              <td>cat</td>
+              <td class="nam"><a href="/details.php?id=2049123">Фоллаут (2 сезон: 1-8 серии из 8) / Fallout / 2025 / ДБ / WEB-DL (1080p)</a></td>
+              <td>comm</td>
+              <td>16.8 ГБ</td>
+              <td>512</td>
+              <td>27</td>
+            </tr>
+          </tbody>
+        </table>"#;
+        let cfg = default_trackers(12).into_iter().find(|t| t.slug == "kinozal").unwrap();
+        let items = parse_kinozal_html(html, "https://kinozal.me", &cfg);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].guid, "https://kinozal.me/details.php?id=2049123");
+        assert_eq!(
+            items[0].download_target.as_deref(),
+            Some("https://kinozal.me/download.php?id=2049123")
+        );
+        assert_eq!(items[0].seeders, Some(512));
+        assert_eq!(items[0].leechers, Some(27));
+        assert_eq!(items[0].categories, vec![5000]);
+    }
 }

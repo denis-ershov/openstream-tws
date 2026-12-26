@@ -1,0 +1,10 @@
+[package]
+name = "openstream-release-parser"
+version = "0.3.0"
+edition = "2024"
+description = "Standalone Rust/WASM-ready release title metadata parser for OpenStream TWS and AniSync"
+license = "MIT"
+
+[dependencies]
+regex = "1"
+serde = { version = "1", features = ["derive"] }

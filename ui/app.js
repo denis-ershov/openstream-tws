@@ -33,6 +33,7 @@ const I18N = {
     'actions.test': 'Тест',
     'actions.testing': 'Тест...',
     'actions.relogin': 'Перелогин',
+    'actions.resetCooldown': 'Сбросить паузу',
     'actions.topic': 'Топик ↗',
     'search.placeholder': 'Например: Harry Potter 2026 или Гарри Поттер 2026',
     'search.imdbPlaceholder': 'IMDb ID (tt...)',
@@ -43,6 +44,7 @@ const I18N = {
     'search.noResults': 'По выбранным фильтрам ничего не найдено.',
     'search.fromCache': 'Из кэша',
     'search.live': 'Живой поиск',
+    'search.partial': 'Частично (лимит времени)',
     'search.shown': 'Показано',
     'search.of': 'из',
     'search.seeders': 'Сиды',
@@ -50,6 +52,8 @@ const I18N = {
     'search.ep': 'Серии',
     'search.subtitles': 'Субтитры',
     'search.updated': 'Обновляется',
+    'search.duplicates': '+{n} дубл.',
+    'filters.dedupe': 'Убрать дубли (infoHash)',
     'filters.quality': 'Качество',
     'filters.hdr': 'HDR / Цвет',
     'filters.audio': 'Озвучка',
@@ -85,7 +89,41 @@ const I18N = {
     'trackers.proxy': 'Прокси',
     'trackers.direct': 'напрямую',
     'trackers.latency': 'Задержка',
+    'trackers.avgLatency': 'ср.',
     'trackers.tlsDisabled': 'TLS-проверка отключена',
+    'trackers.summaryAvailable': 'Доступны',
+    'trackers.summaryAttention': 'Требуют внимания',
+    'trackers.summaryUnavailable': 'Недоступны',
+    'trackers.summaryDisabled': 'Отключены / Не проверены',
+    'trackers.session.none': 'нет сессии',
+    'trackers.session.active': 'сессия активна',
+    'trackers.session.expired': 'сессия истекла',
+    'trackers.session.manual_cookie': 'ручной cookie',
+    'access.available': 'Онлайн',
+    'access.authentication_required': 'Нужен вход',
+    'access.session_expired': 'Сессия истекла',
+    'access.rate_limited': 'Лимит 429',
+    'access.captcha_required': 'Капча',
+    'access.challenge_required': 'JS-проверка',
+    'access.access_denied': 'Доступ 403',
+    'access.network_error': 'Ошибка сети',
+    'access.parse_error': 'Ошибка парсинга',
+    'access.unknown': 'Не проверен',
+    'hint.captcha_required': 'Откройте трекер в браузере, пройдите проверку и укажите Cookie или прокси в настройках.',
+    'hint.challenge_required': 'Трекер вернул антибот-проверку. Попробуйте другое зеркало, прокси или ручной Cookie.',
+    'hint.session_expired': 'Нажмите «Перелогин» или обновите Cookie в настройках трекера.',
+    'hint.authentication_required': 'Укажите логин/пароль или ручной Cookie в настройках трекера.',
+    'hint.rate_limited': 'Слишком частые запросы — действует временная пауза, снизьте лимит req/min.',
+    'hint.access_denied': 'Сервер трекера отклонил запрос (HTTP 403) — проверьте IP/прокси или зеркало.',
+    'clients.changesTitle': 'Changes API · SSE · RSS',
+    'clients.changesDesc': 'Инкрементальные события (SQLite WAL), потоковый SSE-поиск и RSS:',
+    'clients.opsTitle': 'OpenAPI 3.1 & Prometheus',
+    'clients.opsDesc': 'Спецификация API и метрики мониторинга:',
+    'clients.mcpTitle': 'AI Agents (MCP Server)',
+    'clients.mcpDesc': 'Встроенный JSON-RPC 2.0 MCP-сервер (Streamable HTTP):',
+    'sys.historyReleases': 'Релизов в SQLite',
+    'sys.historyEvents': 'Событий изменений',
+    'toast.cooldownReset': 'Пауза трекера «{name}» сброшена',
     'health.ok': 'Работает',
     'health.degraded': 'Ошибки',
     'health.circuit_open': 'Пауза (CB)',
@@ -192,6 +230,7 @@ const I18N = {
     'actions.test': 'Test',
     'actions.testing': 'Testing...',
     'actions.relogin': 'Relogin',
+    'actions.resetCooldown': 'Reset pause',
     'actions.topic': 'Topic ↗',
     'search.placeholder': 'e.g. Harry Potter 2026',
     'search.imdbPlaceholder': 'IMDb ID (tt...)',
@@ -202,6 +241,7 @@ const I18N = {
     'search.noResults': 'No releases match the selected filters.',
     'search.fromCache': 'Cached',
     'search.live': 'Live search',
+    'search.partial': 'Partial (deadline reached)',
     'search.shown': 'Shown',
     'search.of': 'of',
     'search.seeders': 'Seeders',
@@ -209,6 +249,8 @@ const I18N = {
     'search.ep': 'Ep',
     'search.subtitles': 'Subtitles',
     'search.updated': 'Updating',
+    'search.duplicates': '+{n} dupes',
+    'filters.dedupe': 'Deduplicate (infoHash)',
     'filters.quality': 'Quality',
     'filters.hdr': 'HDR / Color',
     'filters.audio': 'Audio',
@@ -244,7 +286,41 @@ const I18N = {
     'trackers.proxy': 'Proxy',
     'trackers.direct': 'direct',
     'trackers.latency': 'Latency',
+    'trackers.avgLatency': 'avg',
     'trackers.tlsDisabled': 'TLS verification disabled',
+    'trackers.summaryAvailable': 'Available',
+    'trackers.summaryAttention': 'Attention needed',
+    'trackers.summaryUnavailable': 'Unavailable',
+    'trackers.summaryDisabled': 'Disabled / Untested',
+    'trackers.session.none': 'no session',
+    'trackers.session.active': 'session active',
+    'trackers.session.expired': 'session expired',
+    'trackers.session.manual_cookie': 'manual cookie',
+    'access.available': 'Online',
+    'access.authentication_required': 'Auth required',
+    'access.session_expired': 'Session expired',
+    'access.rate_limited': 'Rate limited',
+    'access.captcha_required': 'CAPTCHA',
+    'access.challenge_required': 'JS challenge',
+    'access.access_denied': 'HTTP 403',
+    'access.network_error': 'Network error',
+    'access.parse_error': 'Parse error',
+    'access.unknown': 'Not tested',
+    'hint.captcha_required': 'Open tracker in browser, solve the check and set a Cookie or proxy in tracker settings.',
+    'hint.challenge_required': 'Tracker returned an anti-bot challenge. Try another mirror, proxy or manual Cookie.',
+    'hint.session_expired': 'Click "Relogin" or update the manual Cookie in tracker settings.',
+    'hint.authentication_required': 'Configure username/password or a manual Cookie in tracker settings.',
+    'hint.rate_limited': 'Too many requests — temporary cooldown active, consider lowering req/min.',
+    'hint.access_denied': 'Tracker rejected request (HTTP 403) — check server IP, proxy or mirror.',
+    'clients.changesTitle': 'Changes API · SSE · RSS',
+    'clients.changesDesc': 'Incremental events (SQLite WAL), SSE streaming search and RSS feed:',
+    'clients.opsTitle': 'OpenAPI 3.1 & Prometheus',
+    'clients.opsDesc': 'OpenAPI specification and Prometheus monitoring metrics:',
+    'clients.mcpTitle': 'AI Agents (MCP Server)',
+    'clients.mcpDesc': 'Built-in JSON-RPC 2.0 MCP server (Streamable HTTP):',
+    'sys.historyReleases': 'Releases in SQLite',
+    'sys.historyEvents': 'Change events',
+    'toast.cooldownReset': 'Cooldown reset for "{name}"',
     'health.ok': 'Healthy',
     'health.degraded': 'Degraded',
     'health.circuit_open': 'Circuit Open',
@@ -557,24 +633,102 @@ function renderSecurityBanner(sec) {
   banner.classList.remove('hidden');
 }
 
+const ATTENTION_STATES = new Set([
+  'authentication_required',
+  'session_expired',
+  'captcha_required',
+  'challenge_required',
+  'rate_limited',
+]);
+
 function renderTrackers() {
   const countEl = $('#trackers-count');
   if (countEl) countEl.textContent = String(state.trackers.length);
+
+  let availableCount = 0;
+  let attentionCount = 0;
+  let unavailableCount = 0;
+  let disabledCount = 0;
+
+  state.trackers.forEach((tr) => {
+    const st = tr.health?.status || 'unknown';
+    const acc = tr.health?.access_state || 'unknown';
+    if (!tr.enabled || st === 'disabled') {
+      disabledCount += 1;
+    } else if (st === 'ok' || acc === 'available') {
+      availableCount += 1;
+    } else if (ATTENTION_STATES.has(acc)) {
+      attentionCount += 1;
+    } else if (st === 'degraded' || st === 'circuit_open' || acc === 'access_denied' || acc === 'network_error') {
+      unavailableCount += 1;
+    } else {
+      disabledCount += 1;
+    }
+  });
+
+  const summaryEl = $('#tracker-health-summary');
+  if (summaryEl) {
+    summaryEl.innerHTML = `
+      <div class="health-stat ok"><span class="health-stat-label">${esc(t('trackers.summaryAvailable'))}</span><span class="health-stat-val">${availableCount}</span></div>
+      <div class="health-stat warn"><span class="health-stat-label">${esc(t('trackers.summaryAttention'))}</span><span class="health-stat-val">${attentionCount}</span></div>
+      <div class="health-stat err"><span class="health-stat-label">${esc(t('trackers.summaryUnavailable'))}</span><span class="health-stat-val">${unavailableCount}</span></div>
+      <div class="health-stat"><span class="health-stat-label">${esc(t('trackers.summaryDisabled'))}</span><span class="health-stat-val">${disabledCount}</span></div>
+    `;
+  }
+
   const grid = $('#trackers-grid');
   grid.innerHTML = state.trackers.map((tr) => {
-    const st = tr.health?.status || 'unknown';
-    const cls = st === 'ok' ? 'ok' : st === 'degraded' || st === 'circuit_open' ? 'err' : 'muted-badge';
-    const latency = tr.health?.last_latency_ms != null ? `${tr.health.last_latency_ms} ${t('sys.ms')}` : '—';
+    const h = tr.health || {};
+    const st = h.status || 'unknown';
+    const acc = h.access_state || 'unknown';
+    const isAttention = tr.enabled && ATTENTION_STATES.has(acc);
+    const cls = !tr.enabled
+      ? 'muted-badge'
+      : st === 'ok'
+        ? 'ok'
+        : isAttention
+          ? 'warn'
+          : st === 'degraded' || st === 'circuit_open'
+            ? 'err'
+            : 'muted-badge';
+
+    let badgeText = !tr.enabled
+      ? t('health.disabled')
+      : acc !== 'unknown'
+        ? t(`access.${acc}`)
+        : t(`health.${st}`);
+    if (tr.enabled && h.last_http_status && h.last_http_status >= 400 && !badgeText.includes(String(h.last_http_status))) {
+      badgeText += ` (${h.last_http_status})`;
+    }
+    if (tr.enabled && h.retry_after_secs) {
+      badgeText += ` · ${h.retry_after_secs}${t('sys.sec')}`;
+    }
+
+    const lastLat = h.last_latency_ms != null ? `${h.last_latency_ms} ${t('sys.ms')}` : '—';
+    const avgLat = h.avg_latency_ms != null ? ` (${t('trackers.avgLatency')} ${h.avg_latency_ms} ${t('sys.ms')})` : '';
+    const sessKey = h.session_status || (tr.has_cookie ? 'manual_cookie' : tr.has_session ? 'active' : 'none');
     const authText = tr.requires_auth
-      ? (tr.has_session || tr.has_cookie ? t('trackers.authSession') : t('trackers.authRequired'))
-      : t('trackers.authPublic');
+      ? t(`trackers.session.${sessKey}`)
+      : (tr.has_cookie ? t('trackers.session.manual_cookie') : t('trackers.authPublic'));
     const tlsHint = tr.allow_insecure_tls ? ` · ${t('trackers.tlsDisabled')}` : '';
+
+    const caps = tr.capabilities || {};
+    const capPills = [];
+    if (caps.encoding) capPills.push(`<span class="badge muted-badge">${esc(caps.encoding.toUpperCase())}</span>`);
+    if (caps.supportsImdb) capPills.push('<span class="badge info">IMDb</span>');
+    if (caps.declarative) capPills.push('<span class="badge accent">YAML</span>');
+
+    const hintKey = `hint.${acc}`;
+    const hasHint = tr.enabled && Boolean(I18N[lang]?.[hintKey]);
+    const hintCls = acc === 'access_denied' ? 'err' : 'warn';
+    const showReset = tr.enabled && (st === 'circuit_open' || Boolean(h.retry_after_secs));
+
     return `
       <div class="card tracker-card${tr.enabled ? '' : ' is-disabled'}">
         <div class="tracker-head">
           <strong>#${tr.id} ${esc(tr.name)}</strong>
           <div class="tracker-head-right">
-            <span class="badge ${cls}">${esc(t(`health.${st}`))}</span>
+            <span class="badge ${cls}">${esc(badgeText)}</span>
             <label class="switch-wrap" title="${esc(t('trackers.toggleLabel', { name: tr.name }))}">
               <input
                 type="checkbox"
@@ -589,15 +743,18 @@ function renderTrackers() {
           </div>
         </div>
         <div class="tracker-meta">
-          <div>${t('trackers.status')}: <b>${tr.enabled ? t('trackers.enabled') : t('trackers.disabled')}</b> · ${t('trackers.auth')}: ${authText}</div>
+          <div>${t('trackers.status')}: <b>${tr.enabled ? t('trackers.enabled') : t('trackers.disabled')}</b> · ${t('trackers.auth')}: ${esc(authText)}</div>
           <div>${t('trackers.mirror')}: ${esc(tr.mirrors?.[0] || '—')} (${tr.mirrors?.length || 0})${tlsHint}</div>
-          <div>${t('trackers.proxy')}: ${esc(tr.proxy_url || t('trackers.direct'))} · ${t('trackers.latency')}: ${latency}</div>
-          ${tr.health?.last_error ? `<div class="error">${esc(tr.health.last_error)}</div>` : ''}
+          <div>${t('trackers.proxy')}: ${esc(tr.proxy_url || t('trackers.direct'))} · ${t('trackers.latency')}: ${lastLat}${avgLat}</div>
+          ${capPills.length ? `<div class="tracker-caps">${capPills.join('')}</div>` : ''}
+          ${h.last_error ? `<div class="error">${esc(h.last_error)}</div>` : ''}
+          ${hasHint ? `<div class="tracker-hint ${hintCls}">${esc(t(hintKey))}</div>` : ''}
         </div>
         <div class="tracker-actions">
           <button class="btn btn-secondary" data-edit="${tr.id}" type="button">${t('actions.configure')}</button>
           <button class="btn btn-secondary" data-test="${tr.id}" type="button">${t('actions.test')}</button>
           ${tr.requires_auth ? `<button class="btn btn-ghost" data-relogin="${tr.id}" type="button">${t('actions.relogin')}</button>` : ''}
+          ${showReset ? `<button class="btn btn-ghost" data-reset-tracker="${tr.id}" type="button">${t('actions.resetCooldown')}</button>` : ''}
         </div>
       </div>`;
   }).join('');
@@ -606,6 +763,21 @@ function renderTrackers() {
   $$('[data-edit]').forEach((b) => b.onclick = () => openEditModal(Number(b.dataset.edit)));
   $$('[data-test]').forEach((b) => b.onclick = () => testTracker(Number(b.dataset.test), b));
   $$('[data-relogin]').forEach((b) => b.onclick = () => reloginTracker(Number(b.dataset.relogin), b));
+  $$('[data-reset-tracker]').forEach((b) => b.onclick = () => resetTrackerCooldown(Number(b.dataset.resetTracker), b));
+}
+
+async function resetTrackerCooldown(id, btn) {
+  const tr = state.trackers.find((x) => x.id === id);
+  btn.disabled = true;
+  try {
+    await api(`/api/admin/trackers/${id}/reset`, { method: 'POST' });
+    toast(t('toast.cooldownReset', { name: tr?.name || `#${id}` }));
+    await loadAll();
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 async function toggleTrackerEnabled(id, checkbox) {
@@ -678,9 +850,21 @@ function renderClients() {
   const base = state.overview?.baseUrl || window.location.origin;
   const firstRevealed = state.apiKeys.map((k) => state.revealedKeys[k.id]).find(Boolean);
   const keyPlaceholder = firstRevealed || '<API_KEY>';
-  $('#snippet-anisync').textContent = `PROWLARR_URL=${base}\nPROWLARR_API_KEY=${keyPlaceholder}`;
-  $('#snippet-native').textContent = `curl -H "X-Api-Key: ${keyPlaceholder}" \\\n  "${base}/api/tws/v1/search?q=Harry+Potter+2026&quality=2160p,1080p&audio=ru&only_video=true&sort=seeders"`;
+  $('#snippet-anisync').textContent = `TWS_URL=${base}\nTWS_API_KEY=${keyPlaceholder}\n# Drop-in Prowlarr fallback:\nPROWLARR_URL=${base}`;
+  $('#snippet-native').textContent = `curl -H "X-Api-Key: ${keyPlaceholder}" \\\n  "${base}/api/tws/v1/search?q=Harry+Potter+2026&quality=2160p,1080p&audio=ru&dedupe=true&only_video=true"`;
   $('#snippet-torznab').textContent = `URL: ${base}/torznab/all/api\nAPI Key: ${keyPlaceholder}\n\n# Single tracker (RuTor #1):\n${base}/torznab/1/api`;
+  const chEl = $('#snippet-changes');
+  if (chEl) {
+    chEl.textContent = `# Incremental Changes (AniSync):\nGET ${base}/api/tws/v1/changes?cursor=0&limit=100\n# SSE Streaming Search:\nGET ${base}/api/tws/v1/search/stream?q=Dune\n# RSS 2.0 Recent Feed:\nGET ${base}/api/tws/v1/rss?apikey=${keyPlaceholder}`;
+  }
+  const opsEl = $('#snippet-ops');
+  if (opsEl) {
+    opsEl.textContent = `# OpenAPI 3.1 Spec:\n${base}/api/tws/v1/openapi.json\n\n# Prometheus Metrics:\ncurl -H "X-Api-Key: ${keyPlaceholder}" "${base}/metrics"`;
+  }
+  const mcpEl = $('#snippet-mcp');
+  if (mcpEl) {
+    mcpEl.textContent = `POST ${base}/mcp\nX-Api-Key: ${keyPlaceholder}\nContent-Type: application/json\n\n{"jsonrpc":"2.0","id":1,"method":"tools/list"}`;
+  }
 
   const locale = lang === 'ru' ? 'ru-RU' : 'en-US';
   $('#apikeys-list').innerHTML = state.apiKeys.map((k) => {
@@ -736,11 +920,14 @@ function renderClients() {
 
 function renderSystem(overview, logs) {
   const enabledCount = state.trackers.filter((tr) => tr.enabled).length;
+  const hist = overview.history || { trackedReleases: 0, totalEvents: 0 };
   $('#sys-stats').innerHTML = `
     <div class="card"><div class="muted">${t('sys.version')}</div><div class="stat-val">v${esc(overview.version)}</div></div>
     <div class="card"><div class="muted">${t('sys.trackers')}</div><div class="stat-val">${enabledCount} / ${state.trackers.length}</div></div>
     <div class="card"><div class="muted">${t('sys.cacheEntries')}</div><div class="stat-val">${overview.cacheEntries}</div></div>
     <div class="card"><div class="muted">${t('sys.cacheTtl')}</div><div class="stat-val">${overview.cacheTtlSecs} ${t('sys.sec')}</div></div>
+    <div class="card"><div class="muted">${t('sys.historyReleases')}</div><div class="stat-val">${hist.trackedReleases ?? 0}</div></div>
+    <div class="card"><div class="muted">${t('sys.historyEvents')}</div><div class="stat-val">${hist.totalEvents ?? 0}</div></div>
   `;
 
   const sec = overview.security || {};
@@ -795,6 +982,8 @@ function localizeLogMessage(msg) {
   if ((m = msg.match(/^Revoked all admin sessions \((\d+)\)$/))) return `Завершены все сессии администратора (${m[1]})`;
   if (msg === 'Search cache cleared manually' || msg === 'Search cache cleared by admin') return 'Кэш поиска очищен вручную';
   if (msg === 'Tracker settings updated') return 'Настройки трекера обновлены';
+  if (msg === 'Tracker cooldown reset manually') return 'Пауза трекера сброшена вручную';
+  if ((m = msg.match(/^Session expired — auto-relogin OK via (.+)$/))) return `Сессия истекла — авто-перелогин выполнен (${m[1]})`;
   if ((m = msg.match(/^API key created: (.+) \((.+)\)$/))) return `Создан API-ключ: ${m[1]} (${m[2]})`;
   if ((m = msg.match(/^API key revealed \(id=(.+)\)$/))) return `Раскрыт API-ключ (id=${m[1]})`;
   if ((m = msg.match(/^API key deleted \(id=(.+)\)$/))) return `Удалён API-ключ (id=${m[1]})`;
@@ -819,7 +1008,12 @@ function renderMetaChips(meta) {
     chips.push(`<span class="badge ok">${esc(epTxt)}</span>`);
   }
   (meta.audioTypes || []).forEach((a) => chips.push(`<span class="badge muted-badge">${esc(a)}</span>`));
+  (meta.audioCodecs || []).slice(0, 2).forEach((c) => chips.push(`<span class="badge muted-badge">${esc(c)}</span>`));
+  if (meta.audioChannels) chips.push(`<span class="badge muted-badge">${esc(meta.audioChannels)}</span>`);
   (meta.studios || []).slice(0, 3).forEach((s) => chips.push(`<span class="badge info">${esc(s)}</span>`));
+  if (meta.releaseGroup) chips.push(`<span class="badge muted-badge">${esc(meta.releaseGroup)}</span>`);
+  if (meta.isProper) chips.push('<span class="badge warn">PROPER</span>');
+  if (meta.isRepack) chips.push('<span class="badge warn">REPACK</span>');
   if (meta.hasSubtitles) chips.push(`<span class="badge muted-badge">${t('search.subtitles')}</span>`);
   if (meta.isUpdated) chips.push(`<span class="badge ok">${t('search.updated')}</span>`);
   return chips.length ? `<div class="release-chips">${chips.join('')}</div>` : '';
@@ -832,8 +1026,12 @@ function renderSearchOutcome(outcome) {
       ${esc(d.name)}: ${d.ok ? `${d.count} · ${d.latency_ms} ${t('sys.ms')}` : esc(d.error || 'err')}
     </span>
   `).join('');
+  const partialBadge = outcome.partial
+    ? `<span class="badge warn">${esc(t('search.partial'))}</span>`
+    : '';
   $('#search-diag').innerHTML = `
     <span class="badge muted-badge">${outcome.fromCache ? t('search.fromCache') : t('search.live')} · ${outcome.latencyMs} ${t('sys.ms')} · ${t('search.shown')}: ${outcome.total} ${t('search.of')} ${outcome.totalBeforeFilter}</span>
+    ${partialBadge}
     ${diagHtml}
   `;
 
@@ -842,13 +1040,18 @@ function renderSearchOutcome(outcome) {
     return;
   }
 
-  $('#search-results').innerHTML = outcome.releases.map((r) => `
+  $('#search-results').innerHTML = outcome.releases.map((r) => {
+    const dupBadge = r.duplicateCount > 1
+      ? `<span class="badge accent" title="${esc((r.altIndexers || []).join(', '))}">${esc(t('search.duplicates', { n: r.duplicateCount - 1 }))}</span>`
+      : '';
+    return `
     <div class="release-card">
       <div class="release-main">
         <div class="release-title">${esc(r.title)}</div>
         ${renderMetaChips(r.metadata)}
         <div class="release-meta">
           <span>${esc(r.indexer)}</span>
+          ${dupBadge}
           <span>${fmtBytes(r.size)}</span>
           <span>${t('search.seeders')}: ${r.seeders ?? 0}</span>
         </div>
@@ -857,8 +1060,8 @@ function renderSearchOutcome(outcome) {
         ${r.magnetUrl ? `<a class="btn btn-primary btn-sm" href="${esc(r.magnetUrl)}">Magnet</a>` : ''}
         ${r.infoUrl ? `<a class="btn btn-ghost btn-sm" href="${esc(r.infoUrl)}" target="_blank" rel="noreferrer">${t('actions.topic')}</a>` : ''}
       </div>
-    </div>
-  `).join('');
+    </div>`;
+  }).join('');
 }
 
 // Event wiring
@@ -894,6 +1097,7 @@ $('#btn-reset-filters').onclick = () => {
   $('#f-min-seeders').value = '';
   $('#f-subtitles').checked = false;
   $('#f-only-video').checked = true;
+  if ($('#f-dedupe')) $('#f-dedupe').checked = false;
   if ($('#search-q').value.trim() || $('#search-imdb').value.trim()) {
     executeSearch(true);
   }
@@ -976,6 +1180,7 @@ async function executeSearch(syncUrl = true) {
     if ($('#f-min-seeders').value) params.set('min_seeders', $('#f-min-seeders').value);
     if ($('#f-subtitles').checked) params.set('subtitles', 'true');
     if (!$('#f-only-video').checked) params.set('only_video', 'false');
+    if ($('#f-dedupe')?.checked) params.set('dedupe', 'true');
 
     if (syncUrl) {
       const qs = params.toString();
@@ -1014,6 +1219,7 @@ function restoreSearchFromUrl(autoRun = false) {
   $('#f-min-seeders').value = sp.get('min_seeders') || '';
   $('#f-subtitles').checked = sp.get('subtitles') === 'true';
   $('#f-only-video').checked = sp.get('only_video') !== 'false';
+  if ($('#f-dedupe')) $('#f-dedupe').checked = sp.get('dedupe') === 'true';
   if (autoRun && (q || imdb)) {
     executeSearch(false);
   }
@@ -1079,11 +1285,48 @@ $('#btn-copy-new-key').onclick = () => {
   toast(t('toast.copied'));
 };
 
+// Optional WebMCP integration (feature-detected, zero-overhead in standard browsers)
+function registerWebMcpTools() {
+  const ctx = navigator.modelContext;
+  if (!ctx || typeof ctx.registerTool !== 'function') return;
+  try {
+    ctx.registerTool({
+      name: 'tws_search',
+      description: 'Search torrent releases in OpenStream TWS Admin UI',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          q: { type: 'string' },
+          quality: { type: 'string' },
+          dedupe: { type: 'boolean' },
+        },
+        required: ['q'],
+      },
+      execute: async (args) => {
+        const sp = new URLSearchParams();
+        if (args.q) sp.set('q', args.q);
+        if (args.quality) sp.set('quality', args.quality);
+        if (args.dedupe) sp.set('dedupe', 'true');
+        return api(`/api/admin/search?${sp.toString()}`);
+      },
+    });
+    ctx.registerTool({
+      name: 'tws_list_trackers',
+      description: 'List OpenStream TWS trackers with live Adaptive Transport health',
+      inputSchema: { type: 'object', properties: {} },
+      execute: async () => api('/api/admin/trackers'),
+    });
+  } catch {
+    // Ignore unsupported WebMCP browser implementations
+  }
+}
+
 // Bootstrap
 applyTheme(getStoredTheme(), false);
 const initialTab = tabFromPath(window.location.pathname);
 switchTab(initialTab, { push: false });
 applyI18n();
+registerWebMcpTools();
 (async () => {
   try {
     const me = await api('/api/admin/me');

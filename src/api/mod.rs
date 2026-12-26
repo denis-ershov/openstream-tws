@@ -1,4 +1,7 @@
 pub mod admin;
+pub mod mcp;
+pub mod metrics;
+pub mod openapi;
 pub mod prowlarr;
 pub mod torznab;
 pub mod tws;
@@ -23,6 +26,7 @@ use tower_http::trace::TraceLayer;
 use crate::config::AppConfig;
 use crate::crypto::{constant_time_eq, generate_token};
 use crate::engine::SearchEngine;
+use crate::history::ReleaseHistoryStore;
 use crate::security::{security_headers_middleware, LoginRateLimiter};
 use crate::storage::StateStore;
 
@@ -41,6 +45,7 @@ pub struct AdminSession {
 pub struct AppState {
     pub config: Arc<AppConfig>,
     pub store: Arc<StateStore>,
+    pub history: Arc<ReleaseHistoryStore>,
     pub engine: Arc<SearchEngine>,
     pub admin_sessions: Arc<RwLock<HashMap<String, AdminSession>>>,
     pub login_limiter: Arc<LoginRateLimiter>,
@@ -134,20 +139,18 @@ impl AppState {
         query_apikey: Option<&str>,
         required_scope: Option<&str>,
     ) -> bool {
-        if let Some(hdr) = headers.get("x-api-key").and_then(|v| v.to_str().ok()) {
-            if self
+        if let Some(hdr) = headers.get("x-api-key").and_then(|v| v.to_str().ok())
+            && self
                 .store
                 .verify_api_key_with_scope(hdr.trim(), required_scope)
                 .await
             {
                 return true;
             }
-        }
-        if let Some(q) = query_apikey.map(str::trim).filter(|s| !s.is_empty()) {
-            if self.store.verify_api_key_with_scope(q, required_scope).await {
+        if let Some(q) = query_apikey.map(str::trim).filter(|s| !s.is_empty())
+            && self.store.verify_api_key_with_scope(q, required_scope).await {
                 return true;
             }
-        }
         false
     }
 
@@ -212,17 +215,25 @@ pub fn build_router(state: AppState) -> Router {
     };
 
     Router::new()
-        // Health & ping (public)
+        // Health, ping & metrics
         .route("/ping", get(ping))
         .route("/healthz", get(healthz))
+        .route("/metrics", get(metrics::prometheus_metrics))
         // Prowlarr-compatible API (drop-in for AniSync)
         .route("/api/v1/system/status", get(prowlarr::system_status))
         .route("/api/v1/search", get(prowlarr::search))
         .route("/{indexer_id}/download", get(prowlarr::download))
-        // OpenStream TWS Native API v1 (метаданные, фильтры, парсер)
+        // OpenStream TWS Native API v1 (метаданные, SSE-стрим, история изменений, RSS, OpenAPI)
         .route("/api/tws/v1/search", get(tws::search_v1))
+        .route("/api/tws/v1/search/stream", get(tws::search_stream_v1))
         .route("/api/tws/v1/trackers", get(tws::list_trackers_v1))
         .route("/api/tws/v1/parse", get(tws::parse_title_v1))
+        .route("/api/tws/v1/changes", get(tws::changes_v1))
+        .route("/api/tws/v1/recent", get(tws::recent_v1))
+        .route("/api/tws/v1/rss", get(tws::rss_v1))
+        .route("/api/tws/v1/openapi.json", get(openapi::openapi_spec))
+        // Model Context Protocol (MCP) JSON-RPC 2.0 server for AI agents
+        .route("/mcp", post(mcp::handle_mcp))
         // Torznab XML API (for Sonarr / Radarr / Bazarr / qBittorrent)
         .route("/torznab/all/api", get(torznab::torznab_all))
         .route("/torznab/{indexer_id}/api", get(torznab::torznab_single))
@@ -240,6 +251,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/admin/trackers/{id}", patch(admin::update_tracker))
         .route("/api/admin/trackers/{id}/test", post(admin::test_tracker))
         .route("/api/admin/trackers/{id}/relogin", post(admin::relogin_tracker))
+        .route("/api/admin/trackers/{id}/reset", post(admin::reset_tracker))
         .route("/api/admin/search", get(admin::debug_search))
         .route(
             "/api/admin/api-keys",

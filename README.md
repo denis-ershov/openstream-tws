@@ -1,25 +1,28 @@
 # OpenStream TWS
 
-Лёгкий Rust-шлюз к торрент-трекерам (drop-in замена Prowlarr для AniSync, Sonarr, Radarr и qBittorrent) со встроенной веб-админкой, без отдельной БД, Redis и браузера.
+Лёгкий Rust API-first поисковый движок и шлюз к торрент-трекерам (*Torrent Watch Service*) — быстрая замена Prowlarr для **AniSync**, Sonarr, Radarr, qBittorrent и AI-агентов, со встроенной веб-админкой, SQLite (WAL) историей изменений и нулевыми обязательными внешними зависимостями.
 
-## Возможности
-- **OpenStream TWS Native API v1:** `/api/tws/v1/search`, `/api/tws/v1/trackers`, `/api/tws/v1/parse` — структурированный поиск с распарсенными метаданными (разрешение, HDR/DV, источник, кодек, сезон/серии, типы и языки озвучек, студии, субтитры) и серверной фильтрацией (`quality`, `hdr`, `audio`, `studio`, `subtitles`, `season`, `min_seeders`, `sort`).
-- **Prowlarr-compatible REST API:** `/api/v1/system/status`, `/api/v1/search` (с опциональным `?includeMetadata=true`), `/{indexerId}/download`, `/ping`.
-- **Torznab XML API:** `/torznab/all/api` и `/torznab/{indexerId}/api` (`caps`, `search`, `tvsearch`, `movie`).
-- **Локализованная Admin UI (RU / EN) + Management API (`/api/admin/*`):** поиск с фильтрами и чипами метаданных, управление 8 трекерами, API-ключи со scopes и шифрованием `AES-256-GCM`, панель Security Posture и аудит-логи.
-- **Безопасность:** Security Headers (CSP, `X-Frame-Options: DENY`, `nosniff`), строгий same-origin CORS (опциональный allowlist), CSRF-токены (`X-CSRF-Token`), `HttpOnly; SameSite=Strict` cookies, защита от брутфорса входа (5 попыток / 15 мин), SSRF-валидация зеркал и скачивания `.torrent`.
-- **8 встроенных трекеров:** RuTor, NoNaMe Club, BigFANGroup, Kinozal (M), RuTracker.org, seleZen, RiperAM, torrent.by (поддержка `UTF-8` и `windows-1251`, опциональный per-tracker `allow_insecure_tls`).
-- **Надёжность и скорость:** параллельный поиск, Singleflight, Moka TTL-кэш, per-tracker rate limiting (`governor`), circuit breaker, failover по зеркалам, персистентные зашифрованные сессии (`AES-256-GCM`).
+## Возможности (`v0.3.0`)
+- **OpenStream TWS Native API v1:**
+  - `GET /api/tws/v1/search` — структурированный поиск с `openstream-release-parser` v2.0 (разрешение, явный `DynamicRange` DV/HDR10+/SDR/Unknown, источник, видео/аудиокодеки, каналы, сезон/серии и абсолютная нумерация аниме, озвучки, студии, релиз-группы, `PROPER`/`REPACK`/`REMUX`, `confidence`), дедупликацией по `infoHash` (`?dedupe=true`) и стабильным `releaseId`.
+  - `GET /api/tws/v1/search/stream` — потоковый SSE-поиск с мгновенной выдачей частичных результатов по мере ответа трекеров.
+  - `GET /api/tws/v1/changes?cursor=...`, `GET /api/tws/v1/recent`, `GET /api/tws/v1/rss` — встроенный SQLite (WAL) трекинг изменений (`release.created`, `release.updated`, `release.episodes_added`, `release.infohash_changed`).
+  - `GET /api/tws/v1/trackers`, `GET /api/tws/v1/parse`, `GET /api/tws/v1/openapi.json` (OpenAPI 3.1).
+- **Adaptive Transport Engine & Tracker Health:** пул долгоживущих HTTP-клиентов (`ClientPool`), классификатор ответов (`AccessState`: `401/403/429/CAPTCHA/Challenge/SessionExpired`), авто-перелогин `1×`, адаптивный `Retry-After` backoff, cancellation-safe Singleflight, общий search deadline и сводная панель здоровья трекеров в Admin UI.
+- **Prowlarr-compatible REST API & Torznab XML:** `/api/v1/system/status`, `/api/v1/search` (с `?includeMetadata=true`), `/{indexerId}/download`, `/torznab/all/api`, `/torznab/{indexerId}/api`.
+- **Наблюдаемость и AI:** Prometheus-метрики (`GET /metrics`), встроенный MCP Server (`POST /mcp`, JSON-RPC 2.0) и feature-detected WebMCP в Admin UI.
+- **Расширяемость:** 8 встроенных трекеров (`RuTor`, `NoNaMe Club`, `BigFANGroup`, `Kinozal (M)`, `RuTracker.org`, `seleZen`, `RiperAM`, `torrent.by`) + декларативные YAML-адаптеры из `<TWS_DATA_DIR>/trackers/*.yaml` (см. [docs/declarative-tracker.example.yaml](docs/declarative-tracker.example.yaml)) без пересборки.
+- **Безопасность:** production-гейт слабых дефолтов, `SafeDnsResolver` + redirect-проверки от SSRF/DNS rebinding, потоковый лимит `10 MiB` + bencode-валидация `.torrent`, in-memory SHA-256 индекс API-ключей (`AES-256-GCM` at rest), CSP/CSRF/`SameSite=Strict`, brute-force rate limit с `TWS_TRUSTED_PROXIES`.
 
 ## Быстрый старт
 
 ```bash
 cp .env.example .env
-# Отредактируйте TWS_ADMIN_PASSWORD и TWS_MASTER_KEY
+# Обязательно задайте стойкие TWS_ADMIN_PASSWORD и TWS_MASTER_KEY
 docker compose up -d --build
 ```
 
-Локально через Cargo:
+Локально через Cargo (development mode):
 ```bash
 cargo run
 ```
@@ -29,6 +32,9 @@ cargo run
 ## Подключение к AniSync
 
 ```env
+TWS_URL=http://openstream-tws:9117
+TWS_API_KEY=<ключ из раздела «API и клиенты»>
+# Или как drop-in замена Prowlarr:
 PROWLARR_URL=http://openstream-tws:9117
 PROWLARR_API_KEY=<ключ из раздела «API и клиенты»>
 ```
@@ -36,4 +42,5 @@ PROWLARR_API_KEY=<ключ из раздела «API и клиенты»>
 ## Документация
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - [docs/API_ARCHITECTURE.md](docs/API_ARCHITECTURE.md)
+- [docs/ROADMAP.md](docs/ROADMAP.md)
 - [docs/CHANGELOG.md](docs/CHANGELOG.md)

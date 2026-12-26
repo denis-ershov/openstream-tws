@@ -75,6 +75,7 @@ async fn handle_torznab(
             imdb_id,
             categories,
             indexer_ids: indexer_id.map(|id| vec![id]),
+            include_disabled: false,
             limit,
             bypass_cache: false,
         })
@@ -153,9 +154,10 @@ async fn handle_torznab(
 }
 
 fn build_caps_xml() -> String {
-    r#"<?xml version="1.0" encoding="UTF-8"?>
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
 <caps>
-  <server title="OpenStream TWS" version="0.1.0"/>
+  <server title="OpenStream TWS" version="{}"/>
   <limits default="100" max="500"/>
   <searching>
     <search available="yes" supportedParams="q"/>
@@ -167,8 +169,9 @@ fn build_caps_xml() -> String {
     <category id="5000" name="TV"/>
     <category id="8000" name="Other"/>
   </categories>
-</caps>"#
-        .to_string()
+</caps>"#,
+        env!("CARGO_PKG_VERSION")
+    )
 }
 
 fn xml_response(status: StatusCode, body: String) -> Response {

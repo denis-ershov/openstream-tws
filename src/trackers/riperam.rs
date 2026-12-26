@@ -2,12 +2,13 @@ use reqwest::header::CONTENT_TYPE;
 use reqwest::Client;
 use scraper::{Html, Selector};
 
-use crate::encoding::{decode_html, encode_form_body, encode_query_component, TrackerEncoding};
+use crate::encoding::{encode_form_body, encode_query_component, TrackerEncoding};
 use crate::models::{SearchRequest, TrackerConfig, TrackerRelease};
 use crate::trackers::{
-    auth_headers, extract_set_cookies, infer_video_categories, parse_size_bytes, parse_u32,
-    resolve_url, BoxFuture, TrackerAdapter, TrackerAuthContext,
+    auth_headers, extract_set_cookies, fetch_html_checked, infer_video_categories,
+    parse_size_bytes, parse_u32, resolve_url, BoxFuture, TrackerAdapter, TrackerAuthContext,
 };
+use crate::transport::{AccessState, TransportError};
 
 pub struct RiperAmAdapter;
 
@@ -24,7 +25,11 @@ impl TrackerAdapter for RiperAmAdapter {
     ) -> BoxFuture<'a, anyhow::Result<Option<String>>> {
         Box::pin(async move {
             let (Some(user), Some(pass)) = (auth.username.as_deref(), auth.password.as_deref()) else {
-                anyhow::bail!("RiperAM requires username/password or cookie");
+                return Err(TransportError::new(
+                    AccessState::AuthenticationRequired,
+                    "RiperAM requires username/password or cookie",
+                )
+                .into());
             };
             let base = base_url.trim_end_matches('/');
             let body = encode_form_body(
@@ -41,7 +46,8 @@ impl TrackerAdapter for RiperAmAdapter {
                 .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .body(body)
                 .send()
-                .await?;
+                .await
+                .map_err(|e| TransportError::from_reqwest(&e))?;
             Ok(extract_set_cookies(resp.headers()))
         })
     }
@@ -60,12 +66,13 @@ impl TrackerAdapter for RiperAmAdapter {
             let url = format!(
                 "{base}/search.php?tracker_search=torrent&keywords={q}&terms=all&fp=0&sc=1&sf=titleonly&sr=topics&sk=t&sd=d&st=0&ch=300&t=0"
             );
-            let resp = client.get(&url).headers(auth_headers(auth)).send().await?;
-            if !resp.status().is_success() {
-                anyhow::bail!("RiperAM HTTP {}", resp.status());
-            }
-            let bytes = resp.bytes().await?;
-            let html_text = decode_html(&bytes, TrackerEncoding::Utf8);
+            let resp = client
+                .get(&url)
+                .headers(auth_headers(auth))
+                .send()
+                .await
+                .map_err(|e| TransportError::from_reqwest(&e))?;
+            let html_text = fetch_html_checked(resp, cfg, TrackerEncoding::Utf8).await?;
             Ok(parse_riperam_html(&html_text, base, cfg))
         })
     }
@@ -124,4 +131,35 @@ pub fn parse_riperam_html(html_text: &str, base_url: &str, cfg: &TrackerConfig) 
         });
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::default_trackers;
+
+    #[test]
+    fn parses_riperam_sample_row() {
+        let html = r#"
+        <ul>
+          <li class="row">
+            <dt>
+              <a class="topictitle" href="./viewtopic.php?t=40123">Оппенгеймер / Oppenheimer (2023) BDRip 1080p DUB</a>
+              <a href="./download/file.php?id=99012">DL</a>
+              <span>12.4 GB</span>
+            </dt>
+            <span class="seed">73</span>
+          </li>
+        </ul>"#;
+        let cfg = default_trackers(12).into_iter().find(|t| t.slug == "riperam").unwrap();
+        let items = parse_riperam_html(html, "https://riperam.org", &cfg);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].guid, "https://riperam.org/viewtopic.php?t=40123");
+        assert_eq!(
+            items[0].download_target.as_deref(),
+            Some("https://riperam.org/download/file.php?id=99012")
+        );
+        assert_eq!(items[0].seeders, Some(73));
+        assert!(items[0].size.unwrap() > 12_000_000_000);
+    }
 }

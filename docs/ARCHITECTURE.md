@@ -1,42 +1,58 @@
 # Архитектура OpenStream TWS
 
-## 1. Назначение и границы
-**OpenStream TWS** — лёгкий API-first шлюз к торрент-трекерам на Rust (Axum + Tokio), предназначенный для замены Prowlarr в AniSync и работы с \*arr-клиентами (Sonarr, Radarr, Bazarr, qBittorrent) через Torznab.
+> **Версия:** `0.3.0`  
+> **Обновлено:** 2026-12-26
 
-Сервис намеренно **не** дублирует бизнес-логику клиентов: не хранит индекс раздач, не ведёт watchlist, не парсит качество/озвучки и не отправляет уведомления.
+## 1. Назначение и границы
+**OpenStream TWS** (*Torrent Watch Service*) — лёгкий, API-first поисковый движок и шлюз к торрент-трекерам на Rust (`Axum 0.8` + `Tokio`), предназначенный для замены Prowlarr в AniSync, работы с \*arr-клиентами (Sonarr, Radarr, Bazarr, qBittorrent) и AI-агентами (MCP).
+
+Сервис намеренно **не** дублирует бизнес-логику клиентов (watchlist, уведомления, пользовательские предпочтения остаются в AniSync) и работает с **нулевыми обязательными внешними зависимостями** (без PostgreSQL, Redis, Node.js и headless-браузеров).
 
 ## 2. Компоненты и поток данных
 
 ```text
-AniSync / Sonarr / Radarr / Admin UI (RU/EN)
+AniSync / Sonarr / Radarr / AI Agents (MCP) / Admin UI (RU/EN + WebMCP)
         │
         ▼
-  HTTP Layer + Security Middleware (CSP, CSRF, Login Rate-Limit, Same-Origin CORS)
-  ├── TWS Native API v1 (/api/tws/v1/search, /trackers, /parse)
+  HTTP Layer + Security Middleware (CSP, CSRF, Login RL, Trusted Proxy IP, Same-Origin CORS)
+  ├── TWS Native API v1 (/api/tws/v1/search, /search/stream SSE, /trackers, /parse, /changes, /recent, /rss, /openapi.json)
   ├── Prowlarr API (/api/v1/*, /{id}/download)
   ├── Torznab XML (/torznab/*)
+  ├── Prometheus Metrics (/metrics)
+  ├── MCP Server (POST /mcp · JSON-RPC 2.0)
   └── Admin API + Embedded UI (/api/admin/*, /)
         │
         ▼
-  SearchEngine (Moka TTL Cache · Singleflight · Circuit Breaker · Governor RL)
-  + ReleaseMetadata Parser (качество, HDR/DV, кодек, сезон/серии, озвучки, студии, субтитры)
+  SearchEngine (Moka TTL Cache · Cancellation-Safe Singleflight · Search Deadline · Semaphore · Circuit Breaker · Governor RL)
+  + openstream-release-parser (standalone workspace crate v2.0, WASM-ready)
         │
-        ▼ (parallel per-tracker tasks, failover mirrors, per-tracker HTTP/SOCKS5 proxy)
-  TrackerAdapter (RuTor · NNMClub · BigFANGroup · Kinozal · RuTracker · seleZen · RiperAM · torrent.by)
+        ├──► Adaptive Transport Engine (src/transport/)
+        │    ├── ClientPool (долгоживущие reqwest::Client по трекеру)
+        │    ├── SafeDnsResolver + Safe RedirectPolicy (SSRF/DNS-rebinding защита)
+        │    ├── Streamed body limits + структурный bencode-валидатор .torrent
+        │    ├── ResponseClassifier → AccessState (401/403/429/CAPTCHA/Challenge/SessionExpired)
+        │    └── 1× Auto-Relogin при SessionExpired + адаптивный Retry-After backoff
         │
-        ▼
-  StateStore (/data/state.json, атомарная запись, AES-256-GCM для паролей, кук и API-ключей)
+        ├──► Tracker Adapters (8 встроенных + декларативные YAML-адаптеры из /data/trackers/*.yaml)
+        │    (RuTor · NNMClub · BigFANGroup · Kinozal · RuTracker · seleZen · RiperAM · torrent.by)
+        │
+        ├──► StateStore (/data/state.json · атомарная запись · AES-256-GCM · in-memory SHA-256 индекс API-ключей)
+        └──► ReleaseHistoryStore (/data/history.db · встроенный SQLite WAL · события изменений и недавние раздачи)
 ```
 
 ## 3. Безопасность
-- **API-ключи:** хранятся в `state.json` зашифрованными (`AES-256-GCM`), поддерживают `scopes` (`search`, `download`, `read_trackers`), проверяются через `SHA-256` + constant-time сравнение; в Admin UI маскируются по умолчанию и раскрываются с записью в аудит-лог.
-- **Админка и сессии:** `HttpOnly; SameSite=Strict` (`Secure` при HTTPS / `TWS_COOKIE_SECURE=true`), TTL 7 дней, защита от перебора паролей (`5 попыток / 15 мин` по IP → `429 Retry-After`), обязательный `X-CSRF-Token` для всех мутирующих запросов, отзыв всех сессий одной кнопкой и панель Security Posture.
-- **HTTP Security Headers & CORS:** CSP (`default-src 'self'`), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store` на `/api/*`, строгий same-origin CORS по умолчанию (опциональный allowlist `TWS_CORS_ORIGINS`).
-- **SSRF-защита:** при сохранении зеркал в админке блокируются loopback, private RFC1918, link-local/metadata IP и не-HTTP(S) схемы; при скачивании `/{indexerId}/download` проверяется принадлежность хоста настроенным зеркалам и лимит 10 МиБ.
+- **API-ключи:** хранятся в `state.json` зашифрованными (`AES-256-GCM`), поддерживают `scopes` (`search`, `download`, `read_trackers`), проверяются за `O(1)` через in-memory SHA-256 индекс без захвата `write`-lock на `PersistedState` и без AES-расшифровки на каждый запрос; в Admin UI маскируются и раскрываются с записью в аудит-лог.
+- **Production-гейт конфигурации (`AppConfig::validate_startup`):** в production-режиме (`TWS_ENV=production` или `TWS_COOKIE_SECURE=true`) сервис отказывается запускаться со слабым/дефолтным паролем администратора или стандартным `TWS_MASTER_KEY`.
+- **Админка, сессии и доверенные прокси:** `HttpOnly; SameSite=Strict` (`Secure` при HTTPS), TTL 7 дней, защита от брутфорса (`5 попыток / 15 мин` по IP → `429 Retry-After`), обязательный `X-CSRF-Token`, проверка `ConnectInfo<SocketAddr>` против `TWS_TRUSTED_PROXIES` (по умолчанию доверяем `X-Forwarded-For` только от локальных/приватных прокси), отзыв всех сессий одной кнопкой и панель Security Posture.
+- **HTTP Security Headers & CORS:** CSP (`default-src 'self'`), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store` на `/api/*` и `/torznab/*`, строгий same-origin CORS по умолчанию (allowlist `TWS_CORS_ORIGINS`).
+- **SSRF-защита и лимиты памяти:**
+  - `SafeDnsResolver` проверяет каждый резолвленный IP против loopback / RFC1918 / link-local / CGNAT / ULA (защита от DNS rebinding);
+  - `RedirectPolicy` проверяет каждый хоп редиректа (до 5 хопов; для `/{indexerId}/download` допускаются только хосты из настроенных зеркал или `magnet:`);
+  - потоковое чтение `read_body_limited` прерывает загрузку до выделения буфера при превышении лимитов (`10 MiB` для `.torrent`, `8 MiB` для HTML) + структурная проверка bencode-словаря с ключом `info`.
 
 ## 4. Эксплуатационные особенности
-- Один статический бинарник без внешних зависимостей (БД, Redis, браузер).
-- Для 4 трекеров (`NoNaMe Club`, `BigFANGroup`, `Kinozal`, `RuTracker`) используется кодировка `windows-1251` как для HTML-ответов, так и для URL/form-кодирования поисковых запросов (`encoding_rs`).
-- Для трекеров с проблемным/истёкшим TLS-сертификатом (например, `torrent.by`) поддерживается изолированный per-tracker флаг `allow_insecure_tls`, не ослабляющий проверку TLS для остальных трекеров.
-- Встроенный UI (`rust-embed`, `src/api/ui.rs`) использует SPA-маршрутизацию (`/search`, `/trackers`, `/clients`, `/system`), `Cache-Control: no-store` для HTML и автоматический content-hash cache-busting `?v=<version-hash>` с `immutable` для CSS/JS/SVG — это исключает рассинхрон ассетов за Cloudflare и браузерным кешем.
-- Рекомендуется запускать контейнер с явными DNS (`1.1.1.1`, `8.8.8.8`) и при необходимости указывать per-tracker `SOCKS5`/`HTTP` прокси прямо в админке.
+- Один статический бинарник (со встроенным `--healthcheck` для Docker без `curl`) и встроенный SQLite (WAL) в `/data/history.db` (автоматическая ротация окна до 20 000 событий).
+- Workspace-структура: парсер метаданных вынесен в независимый crate `crates/openstream-release-parser` (готов к использованию в AniSync, CLI и WASM).
+- Расширяемость без пересборки: пользовательские трекеры можно описывать декларативно в `<TWS_DATA_DIR>/trackers/*.yaml` (см. [declarative-tracker.example.yaml](declarative-tracker.example.yaml)).
+- Кодировки `UTF-8` и `windows-1251` (`encoding_rs`), изолированный per-tracker `allow_insecure_tls`, per-tracker HTTP/SOCKS5 прокси.
+- Встроенный UI (`rust-embed`, `src/api/ui.rs`) использует SPA-маршрутизацию (`/search`, `/trackers`, `/clients`, `/system`), `Cache-Control: no-store` для HTML и автоматический content-hash cache-busting `?v=<version-hash>` с `immutable` для CSS/JS/SVG.

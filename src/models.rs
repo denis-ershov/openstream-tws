@@ -2,6 +2,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::parser::ReleaseMetadata;
+use crate::transport::AccessState;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TrackerConfig {
@@ -27,6 +28,30 @@ pub struct TrackerConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackerCapabilities {
+    pub supports_imdb: bool,
+    pub supports_movies: bool,
+    pub supports_tv: bool,
+    pub supports_anime: bool,
+    pub encoding: String,
+    pub declarative: bool,
+}
+
+impl Default for TrackerCapabilities {
+    fn default() -> Self {
+        Self {
+            supports_imdb: false,
+            supports_movies: true,
+            supports_tv: true,
+            supports_anime: true,
+            encoding: "utf-8".to_string(),
+            declarative: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TrackerPublicView {
     pub id: u32,
     pub slug: String,
@@ -43,18 +68,33 @@ pub struct TrackerPublicView {
     pub has_cookie: bool,
     pub has_session: bool,
     pub session_updated_at: Option<DateTime<Utc>>,
+    pub capabilities: TrackerCapabilities,
     pub health: TrackerHealthSnapshot,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TrackerHealthSnapshot {
     pub status: String, // "ok" | "degraded" | "circuit_open" | "disabled" | "unknown"
+    #[serde(default)]
+    pub access_state: AccessState,
+    #[serde(default)]
+    pub last_http_status: Option<u16>,
     pub last_ok_at: Option<DateTime<Utc>>,
     pub last_error_at: Option<DateTime<Utc>>,
     pub last_error: Option<String>,
     pub last_latency_ms: Option<u64>,
+    #[serde(default)]
+    pub avg_latency_ms: Option<u64>,
     pub consecutive_failures: u32,
     pub active_mirror: Option<String>,
+    #[serde(default)]
+    pub session_status: String, // "none" | "active" | "expired" | "manual_cookie"
+    #[serde(default)]
+    pub retry_after_secs: Option<u64>,
+    #[serde(default)]
+    pub total_requests: u64,
+    #[serde(default)]
+    pub total_failures: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -105,6 +145,9 @@ pub struct SearchRequest {
     #[allow(dead_code)]
     pub categories: Vec<u32>,
     pub indexer_ids: Option<Vec<u32>>,
+    /// По умолчанию `false` — отключённые трекеры не участвуют даже при явной передаче `indexer_ids`.
+    /// Устанавливается `true` только для админского теста конкретного трекера.
+    pub include_disabled: bool,
     pub limit: usize,
     pub bypass_cache: bool,
 }
@@ -168,6 +211,9 @@ pub struct TrackerSearchDiagnostic {
     pub slug: String,
     pub name: String,
     pub ok: bool,
+    pub access_state: AccessState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub http_status: Option<u16>,
     pub latency_ms: u64,
     pub count: usize,
     pub error: Option<String>,
@@ -179,6 +225,7 @@ pub struct SearchOutcome {
     pub releases: Vec<TrackerRelease>,
     pub diagnostics: Vec<TrackerSearchDiagnostic>,
     pub from_cache: bool,
+    pub partial: bool,
     pub total_latency_ms: u64,
 }
 
