@@ -31,8 +31,11 @@ pub struct TrackerConfig {
     pub password_enc: Option<String>,
     /// Ручной cookie-заголовок (хранится зашифрованным `enc:v1:...`)
     pub cookie_enc: Option<String>,
-    /// Автоматически полученная сессия после login() (хранится зашифрованной `enc:v1:...`)
+    /// Автоматически полученная сессия после login() или External Gateway (зашифрована `enc:v1:...`)
     pub session_cookie_enc: Option<String>,
+    /// User-Agent, выданный внешним шлюзом вместе с cookie (например, `cf_clearance` привязан к UA)
+    #[serde(default)]
+    pub session_user_agent: Option<String>,
     pub session_updated_at: Option<DateTime<Utc>>,
 }
 

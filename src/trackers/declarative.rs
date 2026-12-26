@@ -137,6 +137,7 @@ impl DeclarativeTrackerSpec {
             password_enc: None,
             cookie_enc: None,
             session_cookie_enc: None,
+            session_user_agent: None,
             session_updated_at: None,
         })
     }
@@ -398,17 +399,36 @@ impl TrackerAdapter for DeclarativeAdapter {
         auth: &'a TrackerAuthContext,
         limit: usize,
     ) -> BoxFuture<'a, anyhow::Result<Vec<TrackerRelease>>> {
+        self.fetch_latest_page(client, base_url, cfg, auth, 0, limit)
+    }
+
+    fn fetch_latest_page<'a>(
+        &'a self,
+        client: &'a Client,
+        base_url: &'a str,
+        cfg: &'a TrackerConfig,
+        auth: &'a TrackerAuthContext,
+        page: usize,
+        limit: usize,
+    ) -> BoxFuture<'a, anyhow::Result<Vec<TrackerRelease>>> {
         Box::pin(async move {
             if let Some(ref latest_path) = self.spec.latest_path {
+                if page > 0 && !latest_path.contains("{page}") {
+                    return Ok(Vec::new());
+                }
                 let base = base_url.trim_end_matches('/');
                 let enc = self.spec.tracker_encoding();
-                let url = resolve_url(base, latest_path);
+                let rendered = latest_path.replace("{page}", &page.to_string());
+                let url = resolve_url(base, &rendered);
                 let html_text = transport_get_html(client, &url, cfg, auth, enc).await?;
                 let mut items = parse_declarative_html(&html_text, base, cfg, &self.spec.selectors);
                 if limit > 0 && items.len() > limit {
                     items.truncate(limit);
                 }
                 return Ok(items);
+            }
+            if page > 0 {
+                return Ok(Vec::new());
             }
             let req = SearchRequest {
                 query: String::new(),

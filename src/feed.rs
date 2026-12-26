@@ -9,8 +9,10 @@ use tokio::sync::{Mutex, RwLock};
 use crate::engine::SearchEngine;
 use crate::history::{FeedCheckpoint, ReleaseHistoryStore};
 use crate::storage::StateStore;
+use crate::webhooks::WebhookDispatcher;
 
-const PER_TRACKER_FEED_LIMIT: usize = 100;
+const PER_PAGE_FEED_LIMIT: usize = 100;
+const MAX_CATCHUP_PAGES: usize = 3;
 
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,14 +30,17 @@ pub struct FeedEngineStatus {
     pub checkpoints: Vec<FeedCheckpoint>,
 }
 
-/// Автономный Tracker Feed Engine:
-/// опрашивает каждый включённый трекер напрямую через `adapter.fetch_latest()`
-/// (в хронологическом порядке, без сортировки по сидерам и без обрезки общим лимитом поиска),
-/// поддерживает индивидуальные интервалы `feed_interval_secs` и хранит чекпоинты в SQLite (`feed_checkpoints`).
+/// Автономный Tracker Feed Engine (Zero-Drop Atomic Commit + Incremental Catch-up):
+/// - опрашивает каждый включённый трекер через `adapter.fetch_latest_page()` с пагинацией catch-up
+///   до `last_top_guid` (до `MAX_CATCHUP_PAGES` страниц) и обнаружением разрывов (`gap_detected`),
+/// - сохраняет `releases` + `release_events` + `webhook_deliveries` + `feed_checkpoints`
+///   **в одной атомарной SQLite-транзакции** (Zero-Drop ACK: checkpoint обновляется только после commit!),
+/// - будит `WebhookDispatcher` сразу после подтверждённого commit.
 pub struct TrackerFeedEngine {
     engine: Arc<SearchEngine>,
     store: Arc<StateStore>,
     history: Arc<ReleaseHistoryStore>,
+    webhooks: Arc<WebhookDispatcher>,
     interval_secs: u64,
     status: RwLock<FeedEngineStatus>,
     run_lock: Mutex<()>,
@@ -46,6 +51,7 @@ impl TrackerFeedEngine {
         engine: Arc<SearchEngine>,
         store: Arc<StateStore>,
         history: Arc<ReleaseHistoryStore>,
+        webhooks: Arc<WebhookDispatcher>,
         interval_secs: u64,
     ) -> Arc<Self> {
         let enabled = interval_secs >= 60;
@@ -59,6 +65,7 @@ impl TrackerFeedEngine {
             engine,
             store,
             history,
+            webhooks,
             interval_secs,
             status: RwLock::new(FeedEngineStatus {
                 enabled,
@@ -94,7 +101,7 @@ impl TrackerFeedEngine {
         snap
     }
 
-    /// Принудительный прогон всех включённых трекеров (кнопка «Запустить опрос сейчас» в админке).
+    /// Принудительный прогон всех включённых трекеров (кнопка «Опросить сейчас» в админке).
     pub async fn run_once(&self) -> FeedEngineStatus {
         self.run_scheduled(true).await
     }
@@ -151,48 +158,102 @@ impl TrackerFeedEngine {
         let mut ok_count = 0usize;
         let mut total_fetched = 0usize;
         let mut errors: Vec<String> = Vec::new();
+        let active_webhooks = self.store.webhooks().await;
 
         for tracker in due_trackers {
             let tid = tracker.id;
             let slug = tracker.slug.clone();
             let name = tracker.name.clone();
-            let (items, diag) = self
+            let prev_top = existing_cps
+                .get(&tid)
+                .and_then(|c| c.last_top_guid.as_deref());
+
+            let catchup = self
                 .engine
-                .poll_tracker_latest(tracker, PER_TRACKER_FEED_LIMIT)
+                .poll_tracker_latest_catchup(
+                    tracker,
+                    prev_top,
+                    MAX_CATCHUP_PAGES,
+                    PER_PAGE_FEED_LIMIT,
+                )
                 .await;
 
             let run_ts = Utc::now().to_rfc3339();
-            let top_guid = items.first().map(|r| r.guid.clone());
-            let fetched_n = items.len();
+            let top_guid = catchup.releases.first().map(|r| r.guid.clone());
+            let fetched_n = catchup.releases.len();
 
-            if diag.ok {
-                ok_count += 1;
-                total_fetched += fetched_n;
-                if !items.is_empty() {
-                    self.engine.enqueue_history_batch(items);
+            if catchup.diagnostic.ok {
+                let cp = FeedCheckpoint {
+                    tracker_id: tid,
+                    slug: slug.clone(),
+                    last_run_at: Some(run_ts.clone()),
+                    last_ok_at: Some(run_ts),
+                    last_top_guid: top_guid,
+                    last_fetched: fetched_n,
+                    last_error: None,
+                    pages_scanned: catchup.pages_scanned,
+                    gap_detected: catchup.gap_detected,
+                };
+
+                // Атомарная транзакция SQLite (Zero-Drop ACK):
+                // releases + release_events + webhook_deliveries + feed_checkpoints в ОДНОМ commit!
+                match self
+                    .history
+                    .ingest_feed_batch_atomic_async(
+                        catchup.releases,
+                        active_webhooks.clone(),
+                        cp,
+                    )
+                    .await
+                {
+                    Ok(emitted) => {
+                        ok_count += 1;
+                        total_fetched += fetched_n;
+                        if !emitted.is_empty() {
+                            self.webhooks.wake();
+                        }
+                        if catchup.gap_detected {
+                            self.engine
+                                .push_log(
+                                    "warn",
+                                    "feed",
+                                    format!(
+                                        "{name}: feed gap detected after scanning {} pages (previous top GUID not reached)",
+                                        catchup.pages_scanned
+                                    ),
+                                )
+                                .await;
+                        }
+                    }
+                    Err(db_err) => {
+                        errors.push(format!("{name} (SQLite commit failed): {db_err}"));
+                    }
                 }
             } else {
-                let err_text = diag
+                let err_text = catchup
+                    .diagnostic
                     .error
                     .clone()
                     .unwrap_or_else(|| "Unknown feed error".to_string());
                 errors.push(format!("{name}: {err_text}"));
-            }
 
-            let cp = FeedCheckpoint {
-                tracker_id: tid,
-                slug,
-                last_run_at: Some(run_ts.clone()),
-                last_ok_at: if diag.ok { Some(run_ts) } else { None },
-                last_top_guid: top_guid,
-                last_fetched: fetched_n,
-                last_error: if diag.ok { None } else { diag.error },
-            };
-            let hist = Arc::clone(&self.history);
-            let _ = tokio::task::spawn_blocking(move || {
-                let _ = hist.save_feed_checkpoint(&cp);
-            })
-            .await;
+                let cp = FeedCheckpoint {
+                    tracker_id: tid,
+                    slug,
+                    last_run_at: Some(run_ts),
+                    last_ok_at: None,
+                    last_top_guid: None,
+                    last_fetched: 0,
+                    last_error: Some(err_text),
+                    pages_scanned: catchup.pages_scanned,
+                    gap_detected: false,
+                };
+                let hist = Arc::clone(&self.history);
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = hist.save_feed_checkpoint(&cp);
+                })
+                .await;
+            }
         }
 
         let summary_error = if errors.is_empty() {

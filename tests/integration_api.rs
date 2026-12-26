@@ -73,6 +73,7 @@ fn build_test_app() -> (axum::Router, PathBuf) {
         Arc::clone(&engine),
         Arc::clone(&store),
         Arc::clone(&history),
+        Arc::clone(&webhooks),
         0,
     );
 
@@ -106,7 +107,7 @@ async fn integration_public_native_prowlarr_torznab_metrics_and_mcp() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let hz = body_json(resp).await;
-    assert_eq!(hz["version"], "1.1.0");
+    assert_eq!(hz["version"], "1.1.1");
     assert_eq!(hz["trackersTotal"], 8);
 
     let resp = app
@@ -207,7 +208,7 @@ async fn integration_public_native_prowlarr_torznab_metrics_and_mcp() {
         met.into_body().collect().await.unwrap().to_bytes().to_vec(),
     )
     .unwrap();
-    assert!(met_text.contains("tws_info{version=\"1.1.0\"} 1"));
+    assert!(met_text.contains("tws_info{version=\"1.1.1\"} 1"));
     assert!(met_text.contains("tws_feed_enabled"));
     assert!(met_text.contains("tws_history_dropped_batches_total"));
     assert!(met_text.contains("tws_webhook_outbox_pending"));

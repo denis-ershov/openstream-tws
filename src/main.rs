@@ -103,6 +103,7 @@ async fn main() -> anyhow::Result<()> {
         Arc::clone(&engine),
         Arc::clone(&store),
         Arc::clone(&history),
+        Arc::clone(&webhooks),
         config.feed_interval_secs,
     );
 

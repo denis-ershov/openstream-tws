@@ -33,6 +33,30 @@ impl TrackerAdapter for BigFanGroupAdapter {
             Ok(parse_bigfangroup_html(&html_text, base, cfg))
         })
     }
+
+    fn fetch_latest_page<'a>(
+        &'a self,
+        client: &'a Client,
+        base_url: &'a str,
+        cfg: &'a TrackerConfig,
+        auth: &'a TrackerAuthContext,
+        page: usize,
+        limit: usize,
+    ) -> BoxFuture<'a, anyhow::Result<Vec<TrackerRelease>>> {
+        Box::pin(async move {
+            let base = base_url.trim_end_matches('/');
+            let url = format!(
+                "{base}/browse.php?ajax=1&search=&cat=0&incldead=1&year=0&format=0&page={page}"
+            );
+            let html_text =
+                transport_get_html(client, &url, cfg, auth, TrackerEncoding::Windows1251).await?;
+            let mut items = parse_bigfangroup_html(&html_text, base, cfg);
+            if limit > 0 && items.len() > limit {
+                items.truncate(limit);
+            }
+            Ok(items)
+        })
+    }
 }
 
 pub fn parse_bigfangroup_html(

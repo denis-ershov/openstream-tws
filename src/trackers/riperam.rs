@@ -71,6 +71,31 @@ impl TrackerAdapter for RiperAmAdapter {
             Ok(parse_riperam_html(&html_text, base, cfg))
         })
     }
+
+    fn fetch_latest_page<'a>(
+        &'a self,
+        client: &'a Client,
+        base_url: &'a str,
+        cfg: &'a TrackerConfig,
+        auth: &'a TrackerAuthContext,
+        page: usize,
+        limit: usize,
+    ) -> BoxFuture<'a, anyhow::Result<Vec<TrackerRelease>>> {
+        Box::pin(async move {
+            let base = base_url.trim_end_matches('/');
+            let start = page.saturating_mul(50);
+            let url = format!(
+                "{base}/search.php?tracker_search=torrent&keywords=&terms=all&fp=0&sc=1&sf=titleonly&sr=topics&sk=t&sd=d&st=0&ch=300&t=0&start={start}"
+            );
+            let html_text =
+                transport_get_html(client, &url, cfg, auth, TrackerEncoding::Utf8).await?;
+            let mut items = parse_riperam_html(&html_text, base, cfg);
+            if limit > 0 && items.len() > limit {
+                items.truncate(limit);
+            }
+            Ok(items)
+        })
+    }
 }
 
 pub fn parse_riperam_html(html_text: &str, base_url: &str, cfg: &TrackerConfig) -> Vec<TrackerRelease> {

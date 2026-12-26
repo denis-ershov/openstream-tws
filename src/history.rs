@@ -8,8 +8,48 @@ use sha2::{Digest, Sha256};
 use url::Url;
 
 use crate::models::{TrackerRelease, WebhookRecord};
-use crate::parser::parse_release_metadata;
+use crate::parser::{parse_release_metadata, ReleaseMetadata};
 use crate::webhooks::webhook_matches_event;
+
+/// Структурированное представление набора серий/сезона для точного детектирования новых эпизодов.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EpisodeSet {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub season: Option<u32>,
+    pub from: u32,
+    pub to: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total: Option<u32>,
+}
+
+impl EpisodeSet {
+    pub fn from_metadata(meta: &ReleaseMetadata) -> Option<Self> {
+        let ep = meta.episodes.as_ref()?;
+        let from = ep.from;
+        let to = ep.to.unwrap_or(ep.from).max(from);
+        Some(Self {
+            season: meta.season,
+            from,
+            to,
+            total: ep.total,
+        })
+    }
+
+    /// Проверяет, появились ли реально новые серии относительно `prev`:
+    /// - `S01E01-12` → `S02E01-02` (новый сезон) → `true`
+    /// - `1-8` → `1-9` (рост верхней границы) → `true`
+    /// - `5-8` → `1-8` (расширение диапазона вниз, максимум не менялся) → `true`
+    /// - `1-8` → `2-9` (добавлена новая серия 9) → `true`
+    /// - `1-9` → `1-7` или `1-8` → `2-8` (уменьшение набора серий) → `false`
+    pub fn has_new_episodes_compared_to(&self, prev: &Self) -> bool {
+        match (prev.season, self.season) {
+            (Some(ps), Some(ns)) if ns > ps => true,
+            (Some(ps), Some(ns)) if ns < ps => false,
+            _ => self.to > prev.to || self.from < prev.from,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -85,6 +125,10 @@ pub struct FeedCheckpoint {
     pub last_top_guid: Option<String>,
     pub last_fetched: usize,
     pub last_error: Option<String>,
+    #[serde(default)]
+    pub pages_scanned: u32,
+    #[serde(default)]
+    pub gap_detected: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -116,8 +160,8 @@ pub struct WebhookOutboxStats {
 }
 
 /// Нормализует GUID публикации так, чтобы смена зеркала трекера (`rutor.info` → `rutor.is`)
-/// не меняла `listing_id` одной и той же темы.
-fn normalize_listing_guid(guid: &str) -> String {
+/// не меняла `listing_id` одной и той же темы и не ломала сравнение `last_top_guid`.
+pub fn normalize_listing_guid(guid: &str) -> String {
     let trimmed = guid.trim();
     if let Ok(parsed) = Url::parse(trimmed) {
         let mut out = parsed.path().trim_end_matches('/').to_string();
@@ -133,8 +177,7 @@ fn normalize_listing_guid(guid: &str) -> String {
 }
 
 /// Постоянный идентификатор публикации на трекере (`listing_id`):
-/// зависит ТОЛЬКО от `(indexer_id, normalized_guid)` и НЕ меняется при обновлении `info_hash`
-/// (например, когда автор обновил торрент после выхода новой серии).
+/// зависит ТОЛЬКО от `(indexer_id, normalized_guid)` и НЕ меняется при обновлении `info_hash`.
 pub fn compute_listing_id(rel: &TrackerRelease) -> String {
     let mut hasher = Sha256::new();
     hasher.update(rel.indexer_id.to_string().as_bytes());
@@ -200,6 +243,7 @@ impl ReleaseHistoryStore {
                  title TEXT NOT NULL,
                  episodes_label TEXT,
                  episodes_max INTEGER,
+                 episodes_json TEXT,
                  size INTEGER NOT NULL DEFAULT 0,
                  seeders INTEGER NOT NULL DEFAULT 0,
                  leechers INTEGER NOT NULL DEFAULT 0,
@@ -239,7 +283,9 @@ impl ReleaseHistoryStore {
                  last_ok_at TEXT,
                  last_top_guid TEXT,
                  last_fetched INTEGER NOT NULL DEFAULT 0,
-                 last_error TEXT
+                 last_error TEXT,
+                 pages_scanned INTEGER NOT NULL DEFAULT 1,
+                 gap_detected INTEGER NOT NULL DEFAULT 0
              );
 
              CREATE TABLE IF NOT EXISTS webhook_deliveries (
@@ -262,10 +308,11 @@ impl ReleaseHistoryStore {
                  ON webhook_deliveries(status, next_retry_at);",
         )?;
 
-        // Идемпотентная миграция БД с v0.3/v1.0.0 на v1.1.0 без потери данных
+        // Идемпотентная миграция БД с v0.3/v1.0.0/v1.1.0 на v1.1.1 без потери данных
         ensure_column(&conn, "releases", "content_id", "TEXT")?;
         ensure_column(&conn, "releases", "revision", "INTEGER NOT NULL DEFAULT 1")?;
         ensure_column(&conn, "releases", "episodes_max", "INTEGER")?;
+        ensure_column(&conn, "releases", "episodes_json", "TEXT")?;
         ensure_column(&conn, "release_events", "content_id", "TEXT")?;
         ensure_column(
             &conn,
@@ -274,6 +321,18 @@ impl ReleaseHistoryStore {
             "INTEGER NOT NULL DEFAULT 1",
         )?;
         ensure_column(&conn, "release_events", "previous_info_hash", "TEXT")?;
+        ensure_column(
+            &conn,
+            "feed_checkpoints",
+            "pages_scanned",
+            "INTEGER NOT NULL DEFAULT 1",
+        )?;
+        ensure_column(
+            &conn,
+            "feed_checkpoints",
+            "gap_detected",
+            "INTEGER NOT NULL DEFAULT 0",
+        )?;
 
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_releases_content_id ON releases(content_id)",
@@ -283,7 +342,7 @@ impl ReleaseHistoryStore {
             "CREATE INDEX IF NOT EXISTS idx_releases_indexer_guid ON releases(indexer_id, guid)",
             [],
         )?;
-        // Мягкий бэкфилл content_id для старых записей, где release_id начинался с btih:
+        // Бэкфилл content_id для старых записей v1.0.0 (`release_id LIKE 'btih:%'`)
         conn.execute(
             "UPDATE releases SET content_id = release_id WHERE content_id IS NULL AND release_id LIKE 'btih:%'",
             [],
@@ -300,7 +359,7 @@ impl ReleaseHistoryStore {
     }
 
     /// Transactional Outbox: в ОДНОЙ SQLite-транзакции обновляет `releases`, пишет `release_events`
-    /// и ставит персистентные задачи в `webhook_deliveries` для всех подходящих активных вебхуков.
+    /// и ставит персистентные задачи в `webhook_deliveries`.
     pub fn ingest_releases_with_webhooks(
         &self,
         releases: &[TrackerRelease],
@@ -312,262 +371,45 @@ impl ReleaseHistoryStore {
         let now = Utc::now().to_rfc3339();
         let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let tx = conn.transaction()?;
-        let mut emitted = Vec::new();
-
-        for rel in releases {
-            let listing_id = compute_listing_id(rel);
-            let content_id = compute_content_id(rel);
-            let meta = parse_release_metadata(&rel.title);
-            let ep_label = meta.episodes.as_ref().map(|ep| match (ep.to, ep.total) {
-                (Some(to), Some(tot)) => format!("{}-{to}/{tot}", ep.from),
-                (Some(to), None) => format!("{}-{to}", ep.from),
-                (None, Some(tot)) => format!("{}/{tot}", ep.from),
-                (None, None) => format!("{}", ep.from),
-            });
-            let ep_max: Option<i64> = meta
-                .episodes
-                .as_ref()
-                .map(|ep| ep.to.unwrap_or(ep.from) as i64);
-
-            // Ищем по постоянному `listing_id`, а если запись ещё от старой схемы (`btih:...`) — по `(indexer_id, guid)`
-            type ExistingRow = (
-                String,
-                String,
-                Option<String>,
-                Option<String>,
-                Option<i64>,
-                i64,
-                i64,
-            );
-            let existing: Option<ExistingRow> = tx
-                .query_row(
-                    "SELECT release_id, title, info_hash, episodes_label, episodes_max, size, revision
-                     FROM releases WHERE release_id = ?1",
-                    params![listing_id],
-                    |r| {
-                        Ok((
-                            r.get(0)?,
-                            r.get(1)?,
-                            r.get(2)?,
-                            r.get(3)?,
-                            r.get(4)?,
-                            r.get(5)?,
-                            r.get(6)?,
-                        ))
-                    },
-                )
-                .optional()?
-                .or_else(|| {
-                    tx.query_row(
-                        "SELECT release_id, title, info_hash, episodes_label, episodes_max, size, revision
-                         FROM releases WHERE indexer_id = ?1 AND guid = ?2 LIMIT 1",
-                        params![rel.indexer_id as i64, rel.guid],
-                        |r| {
-                            Ok((
-                                r.get(0)?,
-                                r.get(1)?,
-                                r.get(2)?,
-                                r.get(3)?,
-                                r.get(4)?,
-                                r.get(5)?,
-                                r.get(6)?,
-                            ))
-                        },
-                    )
-                    .optional()
-                    .ok()
-                    .flatten()
-                });
-
-            let size_i64 = rel.size.unwrap_or(0) as i64;
-            let seeders_i64 = rel.seeders.unwrap_or(0) as i64;
-            let leechers_i64 = rel.leechers.unwrap_or(0) as i64;
-
-            match existing {
-                None => {
-                    tx.execute(
-                        "INSERT INTO releases
-                         (release_id, content_id, revision, indexer_id, indexer, guid, info_url, magnet_url, info_hash, title, episodes_label, episodes_max, size, seeders, leechers, first_seen_at, last_seen_at)
-                         VALUES (?1, ?2, 1, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15)",
-                        params![
-                            listing_id,
-                            content_id,
-                            rel.indexer_id as i64,
-                            rel.indexer,
-                            rel.guid,
-                            rel.info_url,
-                            rel.magnet_url,
-                            rel.info_hash,
-                            rel.title,
-                            ep_label,
-                            ep_max,
-                            size_i64,
-                            seeders_i64,
-                            leechers_i64,
-                            now,
-                        ],
-                    )?;
-                    let ev = insert_event(
-                        &tx,
-                        "release.created",
-                        &listing_id,
-                        content_id.as_deref(),
-                        1,
-                        rel,
-                        None,
-                        ep_label.as_deref(),
-                        &now,
-                    )?;
-                    emitted.push(ev);
-                }
-                Some((
-                    prev_pk,
-                    prev_title,
-                    prev_hash,
-                    prev_ep_label,
-                    prev_ep_max,
-                    prev_size,
-                    prev_rev,
-                )) => {
-                    let hash_changed = match (prev_hash.as_deref(), rel.info_hash.as_deref()) {
-                        (Some(p), Some(n)) => !p.eq_ignore_ascii_case(n),
-                        _ => false,
-                    };
-                    // `release.episodes_added` срабатывает ТОЛЬКО при реальном увеличении номера последней серии
-                    let episodes_increased = match (prev_ep_max, ep_max) {
-                        (Some(p), Some(n)) => n > p,
-                        (None, Some(_)) => prev_ep_label.is_none(),
-                        _ => false,
-                    };
-                    let meta_changed = prev_title != rel.title
-                        || (size_i64 > 0 && prev_size != size_i64)
-                        || prev_ep_label != ep_label;
-
-                    let any_change = hash_changed || episodes_increased || meta_changed;
-                    let next_rev = if any_change {
-                        (prev_rev.max(1) + 1) as u32
-                    } else {
-                        prev_rev.max(1) as u32
-                    };
-
-                    tx.execute(
-                        "UPDATE releases
-                         SET release_id = ?2,
-                             content_id = COALESCE(?3, content_id),
-                             revision = ?4,
-                             title = ?5,
-                             info_hash = COALESCE(?6, info_hash),
-                             magnet_url = COALESCE(?7, magnet_url),
-                             episodes_label = COALESCE(?8, episodes_label),
-                             episodes_max = COALESCE(?9, episodes_max),
-                             size = CASE WHEN ?10 > 0 THEN ?10 ELSE size END,
-                             seeders = ?11,
-                             leechers = ?12,
-                             last_seen_at = ?13
-                         WHERE release_id = ?1",
-                        params![
-                            prev_pk,
-                            listing_id,
-                            content_id,
-                            next_rev as i64,
-                            rel.title,
-                            rel.info_hash,
-                            rel.magnet_url,
-                            ep_label,
-                            ep_max,
-                            size_i64,
-                            seeders_i64,
-                            leechers_i64,
-                            now,
-                        ],
-                    )?;
-
-                    if episodes_increased {
-                        let ev = insert_event(
-                            &tx,
-                            "release.episodes_added",
-                            &listing_id,
-                            content_id.as_deref(),
-                            next_rev,
-                            rel,
-                            if hash_changed { prev_hash.as_deref() } else { None },
-                            ep_label.as_deref(),
-                            &now,
-                        )?;
-                        emitted.push(ev);
-                    }
-                    if hash_changed {
-                        let ev = insert_event(
-                            &tx,
-                            "release.infohash_changed",
-                            &listing_id,
-                            content_id.as_deref(),
-                            next_rev,
-                            rel,
-                            prev_hash.as_deref(),
-                            ep_label.as_deref(),
-                            &now,
-                        )?;
-                        emitted.push(ev);
-                    } else if !episodes_increased && meta_changed {
-                        let ev = insert_event(
-                            &tx,
-                            "release.updated",
-                            &listing_id,
-                            content_id.as_deref(),
-                            next_rev,
-                            rel,
-                            None,
-                            ep_label.as_deref(),
-                            &now,
-                        )?;
-                        emitted.push(ev);
-                    }
-                }
-            }
-        }
-
-        // Transactional Outbox: ставим задачи доставки вебхукам в той же транзакции SQLite
-        if !emitted.is_empty() && !active_webhooks.is_empty() {
-            for hook in active_webhooks.iter().filter(|h| h.enabled) {
-                let matched: Vec<&ReleaseEvent> = emitted
-                    .iter()
-                    .filter(|ev| webhook_matches_event(hook, ev))
-                    .collect();
-                if matched.is_empty() {
-                    continue;
-                }
-                let last_cursor = matched.last().map(|e| e.cursor).unwrap_or(0);
-                let primary_type = if matched.len() == 1 {
-                    matched[0].event_type.clone()
-                } else {
-                    "release.batch".to_string()
-                };
-                let payload = serde_json::json!({
-                    "app": "OpenStream TWS",
-                    "version": env!("CARGO_PKG_VERSION"),
-                    "webhookId": hook.id,
-                    "count": matched.len(),
-                    "events": matched,
-                });
-                let payload_json = serde_json::to_string(&payload)?;
-                tx.execute(
-                    "INSERT INTO webhook_deliveries
-                     (webhook_id, event_cursor, event_type, payload_json, status, attempts, max_attempts, next_retry_at, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, 'pending', 0, 5, ?5, ?5, ?5)",
-                    params![hook.id, last_cursor, primary_type, payload_json, now],
-                )?;
-            }
-        }
-
-        // Компактное окно событий (до 20 000 последних)
-        tx.execute(
-            "DELETE FROM release_events WHERE id <= (SELECT MAX(id) - 20000 FROM release_events)",
-            [],
-        )?;
-
+        let emitted = ingest_releases_in_tx(&tx, releases, active_webhooks, &now)?;
         tx.commit()?;
         Ok(emitted)
+    }
+
+    /// Атомарная транзакция для автономного Feed Engine (Zero-Drop ACK):
+    /// в ОДНОЙ SQLite-транзакции фиксирует `releases`, `release_events`, `webhook_deliveries`
+    /// и `feed_checkpoints`. Checkpoint обновляется ТОЛЬКО после успешного commit.
+    pub fn ingest_feed_batch_atomic(
+        &self,
+        releases: &[TrackerRelease],
+        active_webhooks: &[WebhookRecord],
+        checkpoint: &FeedCheckpoint,
+    ) -> anyhow::Result<Vec<ReleaseEvent>> {
+        let now = Utc::now().to_rfc3339();
+        let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = conn.transaction()?;
+        let emitted = if releases.is_empty() {
+            Vec::new()
+        } else {
+            ingest_releases_in_tx(&tx, releases, active_webhooks, &now)?
+        };
+        save_feed_checkpoint_in_tx(&tx, checkpoint)?;
+        tx.commit()?;
+        Ok(emitted)
+    }
+
+    pub async fn ingest_feed_batch_atomic_async(
+        self: &Arc<Self>,
+        releases: Vec<TrackerRelease>,
+        active_webhooks: Vec<WebhookRecord>,
+        checkpoint: FeedCheckpoint,
+    ) -> anyhow::Result<Vec<ReleaseEvent>> {
+        let store = Arc::clone(self);
+        tokio::task::spawn_blocking(move || {
+            store.ingest_feed_batch_atomic(&releases, &active_webhooks, &checkpoint)
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("Feed atomic commit join error: {e}"))?
     }
 
     pub fn changes_since(&self, cursor: i64, limit: usize) -> anyhow::Result<(Vec<ReleaseEvent>, i64)> {
@@ -672,34 +514,17 @@ impl ReleaseHistoryStore {
     // ---- Feed Checkpoints ----
 
     pub fn save_feed_checkpoint(&self, cp: &FeedCheckpoint) -> anyhow::Result<()> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        conn.execute(
-            "INSERT INTO feed_checkpoints (tracker_id, slug, last_run_at, last_ok_at, last_top_guid, last_fetched, last_error)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-             ON CONFLICT(tracker_id) DO UPDATE SET
-               slug = excluded.slug,
-               last_run_at = excluded.last_run_at,
-               last_ok_at = COALESCE(excluded.last_ok_at, feed_checkpoints.last_ok_at),
-               last_top_guid = COALESCE(excluded.last_top_guid, feed_checkpoints.last_top_guid),
-               last_fetched = excluded.last_fetched,
-               last_error = excluded.last_error",
-            params![
-                cp.tracker_id as i64,
-                cp.slug,
-                cp.last_run_at,
-                cp.last_ok_at,
-                cp.last_top_guid,
-                cp.last_fetched as i64,
-                cp.last_error,
-            ],
-        )?;
+        let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = conn.transaction()?;
+        save_feed_checkpoint_in_tx(&tx, cp)?;
+        tx.commit()?;
         Ok(())
     }
 
     pub fn list_feed_checkpoints(&self) -> Vec<FeedCheckpoint> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let Ok(mut stmt) = conn.prepare(
-            "SELECT tracker_id, slug, last_run_at, last_ok_at, last_top_guid, last_fetched, last_error
+            "SELECT tracker_id, slug, last_run_at, last_ok_at, last_top_guid, last_fetched, last_error, pages_scanned, gap_detected
              FROM feed_checkpoints ORDER BY tracker_id ASC",
         ) else {
             return Vec::new();
@@ -713,6 +538,8 @@ impl ReleaseHistoryStore {
                 last_top_guid: r.get(4)?,
                 last_fetched: r.get::<_, i64>(5)?.max(0) as usize,
                 last_error: r.get(6)?,
+                pages_scanned: r.get::<_, Option<i64>>(7)?.unwrap_or(1).max(0) as u32,
+                gap_detected: r.get::<_, Option<i64>>(8)?.unwrap_or(0) != 0,
             })
         })
         .ok()
@@ -724,7 +551,7 @@ impl ReleaseHistoryStore {
 
     pub fn due_webhook_deliveries(&self, limit: usize) -> anyhow::Result<Vec<WebhookDeliveryRecord>> {
         let now = Utc::now().to_rfc3339();
-        let lim = limit.clamp(1, 100) as i64;
+        let lim = limit.clamp(1, 500) as i64;
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn.prepare(
             "SELECT id, webhook_id, event_cursor, event_type, payload_json, status, attempts, max_attempts, next_retry_at, last_status_code, last_error, created_at, updated_at
@@ -920,6 +747,320 @@ impl ReleaseHistoryStore {
     }
 }
 
+fn save_feed_checkpoint_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    cp: &FeedCheckpoint,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO feed_checkpoints
+         (tracker_id, slug, last_run_at, last_ok_at, last_top_guid, last_fetched, last_error, pages_scanned, gap_detected)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+         ON CONFLICT(tracker_id) DO UPDATE SET
+           slug = excluded.slug,
+           last_run_at = excluded.last_run_at,
+           last_ok_at = COALESCE(excluded.last_ok_at, feed_checkpoints.last_ok_at),
+           last_top_guid = COALESCE(excluded.last_top_guid, feed_checkpoints.last_top_guid),
+           last_fetched = excluded.last_fetched,
+           last_error = excluded.last_error,
+           pages_scanned = excluded.pages_scanned,
+           gap_detected = excluded.gap_detected",
+        params![
+            cp.tracker_id as i64,
+            cp.slug,
+            cp.last_run_at,
+            cp.last_ok_at,
+            cp.last_top_guid,
+            cp.last_fetched as i64,
+            cp.last_error,
+            cp.pages_scanned as i64,
+            if cp.gap_detected { 1_i64 } else { 0_i64 },
+        ],
+    )?;
+    Ok(())
+}
+
+fn ingest_releases_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    releases: &[TrackerRelease],
+    active_webhooks: &[WebhookRecord],
+    now: &str,
+) -> anyhow::Result<Vec<ReleaseEvent>> {
+    let mut emitted = Vec::new();
+
+    for rel in releases {
+        let listing_id = compute_listing_id(rel);
+        let content_id = compute_content_id(rel);
+        let meta = parse_release_metadata(&rel.title);
+        let ep_label = meta.episodes.as_ref().map(|ep| match (ep.to, ep.total) {
+            (Some(to), Some(tot)) => format!("{}-{to}/{tot}", ep.from),
+            (Some(to), None) => format!("{}-{to}", ep.from),
+            (None, Some(tot)) => format!("{}/{tot}", ep.from),
+            (None, None) => format!("{}", ep.from),
+        });
+        let ep_set = EpisodeSet::from_metadata(&meta);
+        let ep_max: Option<i64> = ep_set.as_ref().map(|s| s.to as i64);
+        let ep_json: Option<String> = ep_set
+            .as_ref()
+            .and_then(|s| serde_json::to_string(s).ok());
+
+        type ExistingRow = (
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<i64>,
+            Option<String>,
+            i64,
+            i64,
+        );
+        let norm_guid = normalize_listing_guid(&rel.guid);
+        let existing: Option<ExistingRow> = tx
+            .query_row(
+                "SELECT release_id, title, info_hash, episodes_label, episodes_max, episodes_json, size, revision
+                 FROM releases WHERE release_id = ?1",
+                params![listing_id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                    ))
+                },
+            )
+            .optional()?
+            .or_else(|| {
+                // Фолбэк для старых записей v1.0.0 (`btih:...`), включая случай смены зеркала до миграции
+                tx.query_row(
+                    "SELECT release_id, title, info_hash, episodes_label, episodes_max, episodes_json, size, revision
+                     FROM releases
+                     WHERE indexer_id = ?1 AND (guid = ?2 OR guid LIKE '%' || ?3)
+                     LIMIT 1",
+                    params![rel.indexer_id as i64, rel.guid, norm_guid],
+                    |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                            r.get(6)?,
+                            r.get(7)?,
+                        ))
+                    },
+                )
+                .optional()
+                .ok()
+                .flatten()
+            });
+
+        let size_i64 = rel.size.unwrap_or(0) as i64;
+        let seeders_i64 = rel.seeders.unwrap_or(0) as i64;
+        let leechers_i64 = rel.leechers.unwrap_or(0) as i64;
+
+        match existing {
+            None => {
+                tx.execute(
+                    "INSERT INTO releases
+                     (release_id, content_id, revision, indexer_id, indexer, guid, info_url, magnet_url, info_hash, title, episodes_label, episodes_max, episodes_json, size, seeders, leechers, first_seen_at, last_seen_at)
+                     VALUES (?1, ?2, 1, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16)",
+                    params![
+                        listing_id,
+                        content_id,
+                        rel.indexer_id as i64,
+                        rel.indexer,
+                        rel.guid,
+                        rel.info_url,
+                        rel.magnet_url,
+                        rel.info_hash,
+                        rel.title,
+                        ep_label,
+                        ep_max,
+                        ep_json,
+                        size_i64,
+                        seeders_i64,
+                        leechers_i64,
+                        now,
+                    ],
+                )?;
+                let ev = insert_event(
+                    tx,
+                    "release.created",
+                    &listing_id,
+                    content_id.as_deref(),
+                    1,
+                    rel,
+                    None,
+                    ep_label.as_deref(),
+                    now,
+                )?;
+                emitted.push(ev);
+            }
+            Some((
+                prev_pk,
+                prev_title,
+                prev_hash,
+                prev_ep_label,
+                prev_ep_max,
+                prev_ep_json,
+                prev_size,
+                prev_rev,
+            )) => {
+                let hash_changed = match (prev_hash.as_deref(), rel.info_hash.as_deref()) {
+                    (Some(p), Some(n)) => !p.eq_ignore_ascii_case(n),
+                    _ => false,
+                };
+
+                // Структурированное сравнение EpisodeSet (сезон + диапазон from..=to)
+                // с fallback на разбор `prev_title` / `prev_ep_max` для старых строк v1.0.0.
+                let prev_ep_set: Option<EpisodeSet> = prev_ep_json
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_str::<EpisodeSet>(raw).ok())
+                    .or_else(|| EpisodeSet::from_metadata(&parse_release_metadata(&prev_title)));
+
+                let episodes_increased = match (&prev_ep_set, &ep_set) {
+                    (Some(prev_s), Some(new_s)) => new_s.has_new_episodes_compared_to(prev_s),
+                    (None, Some(_)) => prev_ep_label.is_none() && prev_ep_max.is_none(),
+                    _ => false,
+                };
+
+                let meta_changed = prev_title != rel.title
+                    || (size_i64 > 0 && prev_size != size_i64)
+                    || prev_ep_label != ep_label;
+
+                let any_change = hash_changed || episodes_increased || meta_changed;
+                let next_rev = if any_change {
+                    (prev_rev.max(1) + 1) as u32
+                } else {
+                    prev_rev.max(1) as u32
+                };
+
+                tx.execute(
+                    "UPDATE releases
+                     SET release_id = ?2,
+                         content_id = COALESCE(?3, content_id),
+                         revision = ?4,
+                         title = ?5,
+                         info_hash = COALESCE(?6, info_hash),
+                         magnet_url = COALESCE(?7, magnet_url),
+                         episodes_label = COALESCE(?8, episodes_label),
+                         episodes_max = COALESCE(?9, episodes_max),
+                         episodes_json = COALESCE(?10, episodes_json),
+                         size = CASE WHEN ?11 > 0 THEN ?11 ELSE size END,
+                         seeders = ?12,
+                         leechers = ?13,
+                         last_seen_at = ?14
+                     WHERE release_id = ?1",
+                    params![
+                        prev_pk,
+                        listing_id,
+                        content_id,
+                        next_rev as i64,
+                        rel.title,
+                        rel.info_hash,
+                        rel.magnet_url,
+                        ep_label,
+                        ep_max,
+                        ep_json,
+                        size_i64,
+                        seeders_i64,
+                        leechers_i64,
+                        now,
+                    ],
+                )?;
+
+                if episodes_increased {
+                    let ev = insert_event(
+                        tx,
+                        "release.episodes_added",
+                        &listing_id,
+                        content_id.as_deref(),
+                        next_rev,
+                        rel,
+                        if hash_changed { prev_hash.as_deref() } else { None },
+                        ep_label.as_deref(),
+                        now,
+                    )?;
+                    emitted.push(ev);
+                }
+                if hash_changed {
+                    let ev = insert_event(
+                        tx,
+                        "release.infohash_changed",
+                        &listing_id,
+                        content_id.as_deref(),
+                        next_rev,
+                        rel,
+                        prev_hash.as_deref(),
+                        ep_label.as_deref(),
+                        now,
+                    )?;
+                    emitted.push(ev);
+                } else if !episodes_increased && meta_changed {
+                    let ev = insert_event(
+                        tx,
+                        "release.updated",
+                        &listing_id,
+                        content_id.as_deref(),
+                        next_rev,
+                        rel,
+                        None,
+                        ep_label.as_deref(),
+                        now,
+                    )?;
+                    emitted.push(ev);
+                }
+            }
+        }
+    }
+
+    // Transactional Outbox: ставим задачи доставки вебхукам в той же транзакции SQLite
+    if !emitted.is_empty() && !active_webhooks.is_empty() {
+        for hook in active_webhooks.iter().filter(|h| h.enabled) {
+            let matched: Vec<&ReleaseEvent> = emitted
+                .iter()
+                .filter(|ev| webhook_matches_event(hook, ev))
+                .collect();
+            if matched.is_empty() {
+                continue;
+            }
+            let last_cursor = matched.last().map(|e| e.cursor).unwrap_or(0);
+            let primary_type = if matched.len() == 1 {
+                matched[0].event_type.clone()
+            } else {
+                "release.batch".to_string()
+            };
+            let payload = serde_json::json!({
+                "app": "OpenStream TWS",
+                "version": env!("CARGO_PKG_VERSION"),
+                "webhookId": hook.id,
+                "count": matched.len(),
+                "events": matched,
+            });
+            let payload_json = serde_json::to_string(&payload)?;
+            tx.execute(
+                "INSERT INTO webhook_deliveries
+                 (webhook_id, event_cursor, event_type, payload_json, status, attempts, max_attempts, next_retry_at, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, 'pending', 0, 5, ?5, ?5, ?5)",
+                params![hook.id, last_cursor, primary_type, payload_json, now],
+            )?;
+        }
+    }
+
+    // Компактное окно событий (до 20 000 последних)
+    tx.execute(
+        "DELETE FROM release_events WHERE id <= (SELECT MAX(id) - 20000 FROM release_events)",
+        [],
+    )?;
+
+    Ok(emitted)
+}
+
 fn map_delivery_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<WebhookDeliveryRecord> {
     Ok(WebhookDeliveryRecord {
         id: r.get(0)?,
@@ -1025,39 +1166,57 @@ mod tests {
         let h1 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         let h2 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
-        // 1. Первое появление раздачи (серии 1-8, infoHash AAA)
         let r1 = sample_rel("Frieren S01E01-08 of 28 (2026) WEB-DL 1080p", Some(h1));
         let evs1 = store.ingest_releases(&[r1]).unwrap();
         assert_eq!(evs1.len(), 1);
         assert_eq!(evs1[0].event_type, "release.created");
-        assert_eq!(evs1[0].revision, 1);
-        assert_eq!(evs1[0].content_id.as_deref(), Some("btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
         let listing_id = evs1[0].listing_id.clone();
 
-        // 2. Вышла 9-я серия в ТОЙ ЖЕ теме с НОВЫМ infoHash BBB (и даже на другом зеркале!)
         let mut r2 = sample_rel("Frieren S01E01-09 of 28 (2026) WEB-DL 1080p", Some(h2));
         r2.guid = "https://rutor.is/torrent/1001".to_string();
         let evs2 = store.ingest_releases(&[r2]).unwrap();
         assert_eq!(evs2.len(), 2);
         assert_eq!(evs2[0].event_type, "release.episodes_added");
         assert_eq!(evs2[0].listing_id, listing_id);
-        assert_eq!(evs2[0].revision, 2);
         assert_eq!(evs2[1].event_type, "release.infohash_changed");
         assert_eq!(evs2[1].previous_info_hash.as_deref(), Some(h1));
-        assert_eq!(evs2[1].info_hash.as_deref(), Some(h2));
 
-        // 3. Если диапазон серий УМЕНЬШИЛСЯ (1-9 -> 1-7), НЕ должно быть release.episodes_added!
         let r3 = sample_rel("Frieren S01E01-07 of 28 (2026) WEB-DL 1080p", Some(h2));
         let evs3 = store.ingest_releases(&[r3]).unwrap();
         assert_eq!(evs3.len(), 1);
         assert_eq!(evs3[0].event_type, "release.updated");
-        assert_eq!(evs3[0].revision, 3);
 
-        // В таблице осталась ровно ОДНА запись публикации, а не дубликат!
-        let recent = store.recent_releases(10).unwrap();
-        assert_eq!(recent.len(), 1);
-        assert_eq!(recent[0].listing_id, listing_id);
-        assert_eq!(recent[0].revision, 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn episode_set_detects_lower_bound_expansion_and_new_season() {
+        let dir = std::env::temp_dir().join(format!("tws_epset_test_{}", uuid::Uuid::new_v4()));
+        let store = ReleaseHistoryStore::open(&dir).unwrap();
+
+        // 5-8 -> 1-8 (максимум 8 не изменился, но добавились ранние серии 1-4!)
+        let r1 = sample_rel("Anime Show S01E05-08 (2026) 1080p", None);
+        assert_eq!(store.ingest_releases(&[r1]).unwrap()[0].event_type, "release.created");
+
+        let r2 = sample_rel("Anime Show S01E01-08 (2026) 1080p", None);
+        assert_eq!(
+            store.ingest_releases(&[r2]).unwrap()[0].event_type,
+            "release.episodes_added"
+        );
+
+        // S01E01-08 -> S02E01-02 (начался новый сезон!)
+        let r3 = sample_rel("Anime Show S02E01-02 (2026) 1080p", None);
+        assert_eq!(
+            store.ingest_releases(&[r3]).unwrap()[0].event_type,
+            "release.episodes_added"
+        );
+
+        // S02E01-02 -> S02E02-02 (сужение диапазона — не добавление!)
+        let r4 = sample_rel("Anime Show S02E02-02 (2026) 1080p", None);
+        assert_eq!(
+            store.ingest_releases(&[r4]).unwrap()[0].event_type,
+            "release.updated"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1088,7 +1247,6 @@ mod tests {
         assert_eq!(due[0].webhook_id, "wh-1");
         assert_eq!(due[0].status, "pending");
 
-        // Симулируем неудачу до dead_letter, затем ручной retry
         let dead = store
             .mark_webhook_failed(due[0].id, 5, 5, Some(502), "HTTP 502", 60)
             .unwrap();

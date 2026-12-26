@@ -76,6 +76,28 @@ impl TrackerAdapter for KinozalAdapter {
         })
     }
 
+    fn fetch_latest_page<'a>(
+        &'a self,
+        client: &'a Client,
+        base_url: &'a str,
+        cfg: &'a TrackerConfig,
+        auth: &'a TrackerAuthContext,
+        page: usize,
+        limit: usize,
+    ) -> BoxFuture<'a, anyhow::Result<Vec<TrackerRelease>>> {
+        Box::pin(async move {
+            let base = base_url.trim_end_matches('/');
+            let url = format!("{base}/browse.php?s=&g=0&c=0&v=0&d=0&w=0&t=0&f=0&page={page}");
+            let html_text =
+                transport_get_html(client, &url, cfg, auth, TrackerEncoding::Windows1251).await?;
+            let mut items = parse_kinozal_html(&html_text, base, cfg);
+            if limit > 0 && items.len() > limit {
+                items.truncate(limit);
+            }
+            Ok(items)
+        })
+    }
+
     fn download<'a>(
         &'a self,
         client: &'a Client,

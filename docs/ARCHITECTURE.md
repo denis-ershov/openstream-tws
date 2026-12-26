@@ -1,6 +1,6 @@
 # Архитектура OpenStream TWS
 
-> **Версия:** `1.1.0` (Core Reliability & Reliable Monitoring)  
+> **Версия:** `1.1.1` (Zero-Drop Reliability, Catch-up Pagination, Gateway Hardening & `EpisodeSet`)  
 > **Обновлено:** 2026-12-26
 
 ## 1. Назначение и границы
@@ -29,12 +29,12 @@ AniSync / Sonarr / Radarr / AI Agents (MCP) / Admin UI (RU/EN + WebMCP)
         │
         ▼
   SearchEngine (Memory-Weighted Moka Cache с ключом по categories и post-cache limit · Cancellation-Safe Singleflight · Search Deadline · Semaphore · Circuit Breaker · Per-HTTP Governor RL)
-  + TrackerFeedEngine (автономный сбор через adapter.fetch_latest(), индивидуальные интервалы и SQLite feed_checkpoints)
+  + TrackerFeedEngine (инкрементальный catch-up через adapter.fetch_latest_page() до 3 стр. + gap_detected + единая атомарная SQLite-транзакция с ACK)
   + openstream-release-parser (standalone workspace crate v2.0, WASM-ready)
         │
         ├──► Adaptive Transport Engine (src/transport/)
         │    ├── ClientPool (double-checked locking, долгоживущие reqwest::Client по трекеру)
-        │    ├── ExternalGatewayClient (src/transport/gateway.rs — автоматический fallback при 403/Challenge/CAPTCHA + автосохранение cookies)
+        │    ├── ExternalGatewayClient (src/transport/gateway.rs — FlareSolverr v3/Byparr/OpenStream Gateway, GatewayDnsResolver, фильтрация expired/foreign cookies + UA handoff)
         │    ├── SafeDnsResolver + Safe RedirectPolicy (SSRF/DNS-rebinding защита)
         │    ├── Streamed body limits (read_body_limited / read_body_prefix) + семантический BEP-3/BEP-52 валидатор .torrent
         │    ├── ResponseClassifier → AccessState (401/403/429/CAPTCHA/Challenge/SessionExpired)
@@ -44,8 +44,8 @@ AniSync / Sonarr / Radarr / AI Agents (MCP) / Admin UI (RU/EN + WebMCP)
         ├──► Tracker Adapters (8 встроенных + hot-reload YAML-адаптеры из /data/trackers/*.yaml + встроенный каталог)
         │    (RuTor · NNMClub · BigFANGroup · Kinozal · RuTracker · seleZen · RiperAM · torrent.by)
         │
-        ├──► StateStore (/data/state.json · атомарная запись · AES-256-GCM · in-memory SHA-256 индекс API-ключей · Webhooks)
-        ├──► ReleaseHistoryStore (/data/history.db · SQLite WAL · listing_id / content_id / revision / episodes_max · feed_checkpoints · Transactional Outbox webhook_deliveries)
+        ├──► StateStore (/data/state.json · атомарная запись · AES-256-GCM · in-memory SHA-256 индекс API-ключей · Webhooks · session_user_agent)
+        ├──► ReleaseHistoryStore (/data/history.db · SQLite WAL · listing_id / content_id / revision / EpisodeSet · atomic feed_checkpoints · Transactional Outbox webhook_deliveries)
         └──► WebhookDispatcher (SQLite Transactional Outbox · параллельная доставка ≤ 8 · HMAC-SHA256 · backoff + dead_letter + retry)
 ```
 

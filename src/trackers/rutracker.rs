@@ -110,9 +110,26 @@ impl TrackerAdapter for RuTrackerAdapter {
         auth: &'a TrackerAuthContext,
         limit: usize,
     ) -> BoxFuture<'a, anyhow::Result<Vec<TrackerRelease>>> {
+        self.fetch_latest_page(client, base_url, cfg, auth, 0, limit)
+    }
+
+    fn fetch_latest_page<'a>(
+        &'a self,
+        client: &'a Client,
+        base_url: &'a str,
+        cfg: &'a TrackerConfig,
+        auth: &'a TrackerAuthContext,
+        page: usize,
+        limit: usize,
+    ) -> BoxFuture<'a, anyhow::Result<Vec<TrackerRelease>>> {
         Box::pin(async move {
             let base = base_url.trim_end_matches('/');
-            let url = format!("{base}/forum/tracker.php");
+            let start = page.saturating_mul(50).to_string();
+            let url = if page == 0 {
+                format!("{base}/forum/tracker.php")
+            } else {
+                format!("{base}/forum/tracker.php?start={start}")
+            };
             // o=1 — сортировка по дате регистрации (свежие раздачи первыми), s=2 — DESC
             let html_text = transport_post_form_html(
                 client,

@@ -1,5 +1,22 @@
 # Changelog
 
+## 2026-12-26 · v1.1.1 · Zero-Drop Feed ACK, Catch-up Pagination, Gateway Hardening (FlareSolverr v3 + UA/Cookie Handoff), `EpisodeSet` & Reliability Suite
+
+- Изменённые и добавленные файлы: `Cargo.toml`, `Cargo.lock`, `src/models.rs`, `src/storage.rs`, `src/transport/gateway.rs`, `src/trackers/mod.rs`, `src/trackers/*.rs`, `src/history.rs`, `src/engine.rs`, `src/feed.rs`, `src/main.rs`, `src/api/admin.rs`, `tests/integration_api.rs`, `tests/reliability_suite.rs`, `README.md`, `docs/ARCHITECTURE.md`, `docs/API_ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/CHANGELOG.md`.
+- **P0 · Атомарный Feed Commit (Zero-Drop ACK) (`src/history.rs`, `src/feed.rs`):**
+  - Добавлена единая SQLite-транзакция `ingest_feed_batch_atomic`: `releases`, `release_events`, `webhook_deliveries` и `feed_checkpoints` фиксируются атомарно в одном commit; `webhooks.wake()` вызывается только после подтверждённой записи, исключая потерю событий Feed Engine при переполнении очереди поиска.
+- **P1 · Инкрементальный Catch-up и Gap Detection (`src/trackers/*.rs`, `src/engine.rs`, `src/feed.rs`):**
+  - Добавлен метод `TrackerAdapter::fetch_latest_page(..., page, limit)` с пагинацией для всех 8 встроенных адаптеров и плейсхолдером `{page}` для YAML-адаптеров.
+  - `poll_tracker_latest_catchup` дочитывает до 3 страниц до совпадения с `last_top_guid` (сравнение по нормализованному пути без привязки к зеркалу) и фиксирует `pages_scanned` и `gap_detected` в `feed_checkpoints`.
+- **P1 · Усиление External Gateway (`src/transport/gateway.rs`, `src/storage.rs`, `src/trackers/mod.rs`):**
+  - Добавлен `GatewayDnsResolver` (разрешает Docker/loopback sidecar-шлюзы, блокирует cloud metadata и link-local IP на уровне DNS).
+  - Payload приведён к строгому контракту FlareSolverr v3 / Byparr / OpenStream Gateway (без неподдерживаемого в FlareSolverr v3 поля `headers`).
+  - Реализована фильтрация просроченных cookies (`expiry`/`expires`) и доменная изоляция (`domain` сверяется с хостом трекера), а также сохранение и переиспользование `session_user_agent` (`solution.userAgent` от шлюза используется в `auth_headers()`, что необходимо для работы `cf_clearance`).
+- **P2 · Структурированный `EpisodeSet` (`src/history.rs`):**
+  - В SQLite добавлена колонка `episodes_json` (`{ season, from, to, total }`): корректно фиксирует `release.episodes_added` при расширении вниз (`5-8 → 1-8`), росте вверх (`1-8 → 1-9`, `1-8 → 2-9`) и начале нового сезона (`S01E01-12 → S02E01-02`), и `release.updated` при сужении диапазона.
+- **P1 · Приёмочный набор `tests/reliability_suite.rs`:**
+  - Реальная миграция схемы SQLite `v1.0.0 → v1.1.1` (старые `btih:` записи, дубликаты между трекерами, смена зеркала до миграции), рестарт при 1000 pending webhooks, 100 одновременных Singleflight-поисков, атомарный Feed ACK, FlareSolverr v3 UA/cookie handoff и недоступность шлюза.
+
 ## 2026-12-26 · v1.1.0 · Core Reliability & Reliable Monitoring (External Gateway, Listing/Content IDs, Feed `fetch_latest()`, SQLite Webhook Outbox, Cache & Diagnostics Fixes)
 
 - Изменённые и добавленные файлы: `Cargo.toml`, `src/security.rs`, `src/models.rs`, `src/storage.rs`, `src/transport/gateway.rs`, `src/transport/client.rs`, `src/transport/diagnose.rs`, `src/transport/mod.rs`, `src/trackers/mod.rs`, `src/trackers/*.rs`, `src/history.rs`, `src/webhooks.rs`, `src/engine.rs`, `src/feed.rs`, `src/main.rs`, `src/api/mod.rs`, `src/api/admin.rs`, `src/api/tws.rs`, `src/api/metrics.rs`, `ui/index.html`, `ui/app.js`, `tests/integration_api.rs`, `README.md`, `docs/ARCHITECTURE.md`, `docs/API_ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/CHANGELOG.md`.

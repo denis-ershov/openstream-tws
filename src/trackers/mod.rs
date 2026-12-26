@@ -42,9 +42,11 @@ pub struct TrackerAuthContext {
     pub username: Option<String>,
     pub password: Option<String>,
     pub cookie: Option<String>,
+    pub user_agent: Option<String>,
     pub gateway_url: Option<String>,
     pub gateway_token: Option<String>,
     refreshed_cookie: Arc<StdMutex<Option<String>>>,
+    refreshed_user_agent: Arc<StdMutex<Option<String>>>,
     used_gateway: Arc<AtomicBool>,
 }
 
@@ -56,13 +58,26 @@ impl TrackerAuthContext {
         gateway_url: Option<String>,
         gateway_token: Option<String>,
     ) -> Self {
+        Self::with_user_agent(username, password, cookie, None, gateway_url, gateway_token)
+    }
+
+    pub fn with_user_agent(
+        username: Option<String>,
+        password: Option<String>,
+        cookie: Option<String>,
+        user_agent: Option<String>,
+        gateway_url: Option<String>,
+        gateway_token: Option<String>,
+    ) -> Self {
         Self {
             username,
             password,
             cookie,
+            user_agent: user_agent.filter(|s| !s.trim().is_empty()),
             gateway_url: gateway_url.filter(|s| !s.trim().is_empty()),
             gateway_token: gateway_token.filter(|s| !s.trim().is_empty()),
             refreshed_cookie: Arc::new(StdMutex::new(None)),
+            refreshed_user_agent: Arc::new(StdMutex::new(None)),
             used_gateway: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -77,6 +92,21 @@ impl TrackerAuthContext {
 
     pub fn take_refreshed_cookie(&self) -> Option<String> {
         self.refreshed_cookie
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take())
+    }
+
+    pub fn record_refreshed_user_agent(&self, ua: String) {
+        if !ua.trim().is_empty()
+            && let Ok(mut guard) = self.refreshed_user_agent.lock()
+        {
+            *guard = Some(ua);
+        }
+    }
+
+    pub fn take_refreshed_user_agent(&self) -> Option<String> {
+        self.refreshed_user_agent
             .lock()
             .ok()
             .and_then(|mut guard| guard.take())
@@ -142,6 +172,25 @@ pub trait TrackerAdapter: Send + Sync {
                 items.truncate(limit);
             }
             Ok(items)
+        })
+    }
+
+    /// Пагинированное получение ленты свежих раздач для catch-up в Feed Engine (`page = 0, 1, 2...`).
+    fn fetch_latest_page<'a>(
+        &'a self,
+        client: &'a Client,
+        base_url: &'a str,
+        cfg: &'a TrackerConfig,
+        auth: &'a TrackerAuthContext,
+        page: usize,
+        limit: usize,
+    ) -> BoxFuture<'a, anyhow::Result<Vec<TrackerRelease>>> {
+        Box::pin(async move {
+            if page == 0 {
+                self.fetch_latest(client, base_url, cfg, auth, limit).await
+            } else {
+                Ok(Vec::new())
+            }
         })
     }
 
@@ -269,6 +318,9 @@ fn validate_gateway_html(
     if let Some(fresh_cookie) = gw.cookies {
         auth.record_refreshed_cookie(fresh_cookie);
     }
+    if let Some(fresh_ua) = gw.user_agent {
+        auth.record_refreshed_user_agent(fresh_ua);
+    }
     Ok(gw.body)
 }
 
@@ -360,7 +412,14 @@ pub async fn transport_post_form_html(
 
 pub fn auth_headers(auth: &TrackerAuthContext) -> HeaderMap {
     let mut headers = HeaderMap::new();
-    headers.insert(USER_AGENT, HeaderValue::from_static(DEFAULT_UA));
+    let ua_val = auth
+        .user_agent
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| HeaderValue::from_str(s).ok())
+        .unwrap_or_else(|| HeaderValue::from_static(DEFAULT_UA));
+    headers.insert(USER_AGENT, ua_val);
     headers.insert(
         ACCEPT,
         HeaderValue::from_static(

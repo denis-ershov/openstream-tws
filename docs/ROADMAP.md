@@ -1,6 +1,6 @@
 # Roadmap OpenStream TWS
 
-> **Текущая версия:** `v1.1.0` (Core Reliability & Reliable Monitoring)  
+> **Текущая версия:** `v1.1.1` (Zero-Drop Reliability, Catch-up Pagination, Gateway Hardening & `EpisodeSet`)  
 > **Обновлено:** 2026-12-26  
 > **Позиционирование:** *OpenStream TWS — Torrent Discovery & Release Intelligence Engine written in Rust.*
 
@@ -43,6 +43,12 @@
   - Автономный **Tracker Feed Engine** через `adapter.fetch_latest()` (без сортировки по сидерам и обрезки общим лимитом), индивидуальные `feed_interval_secs`, SQLite `feed_checkpoints` и заполнение `last_error`.
   - **SQLite Transactional Outbox** для Webhooks (`webhook_deliveries`, параллельная доставка, backoff + `dead_letter`, retention, ручной retry через Admin API и UI).
   - Исправление ключа кэша (`categories`, post-cache `limit` + автоматическая инвалидация при правках трекеров/адаптеров) и диагностика без обрезки страниц > 64 КБ (`read_body_prefix` 256 КБ + проверка поиска + живой тест External Gateway).
+- [x] **`v1.1.1` — Zero-Drop Reliability, Catch-up Pagination, Gateway Hardening & `EpisodeSet`:**
+  - Атомарная SQLite-транзакция для Feed Engine (`ingest_feed_batch_atomic`: `releases` + `release_events` + `webhook_deliveries` + `feed_checkpoints` в одном commit с подтверждением ACK).
+  - Пагинация `fetch_latest_page()` во всех 8 встроенных и YAML адаптерах, инкрементальный catch-up до `last_top_guid` (до 3 страниц) и обнаружение разрывов (`gap_detected`).
+  - Усиление External Gateway: `GatewayDnsResolver`, строгая совместимость с FlareSolverr v3 (без неподдерживаемого поля `headers`), фильтрация просроченных и чужих cookies по `domain`/`expiry`, сохранение и переиспользование `session_user_agent` (`cf_clearance` handoff).
+  - Структурированный `EpisodeSet` (`{ season, from, to, total }`): точное детектирование `1-8 → 1-9`, `5-8 → 1-8`, `S01E01-12 → S02E01-02` и исключение ложных срабатываний при сужении диапазона.
+  - Набор приёмочных тестов `tests/reliability_suite.rs`: реальная миграция БД `v1.0.0 → v1.1.1`, рестарт при 1000 pending webhooks, 100 одновременных Singleflight-поисков, FlareSolverr v3 UA/cookie handoff и недоступность шлюза.
 
 ---
 

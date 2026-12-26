@@ -1,6 +1,6 @@
 # API-архитектура OpenStream TWS
 
-> **Версия:** `1.1.0` (Stable API + Reliable Monitoring)  
+> **Версия:** `1.1.1` (Stable API + Zero-Drop Monitoring)  
 > **OpenAPI 3.1:** `GET /api/tws/v1/openapi.json`
 
 ## 1. Аутентификация и права (Scopes)

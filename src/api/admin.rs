@@ -456,6 +456,7 @@ pub async fn update_tracker(
             if body.clear_cookie == Some(true) {
                 t.cookie_enc = None;
                 t.session_cookie_enc = None;
+                t.session_user_agent = None;
                 t.session_updated_at = None;
             } else if let Some(raw_cookie) = body.cookie.filter(|s| !s.trim().is_empty()) {
                 // Мастер импорта cookie: понимает cURL, JSON-массив, заголовок Cookie: и чистую строку

@@ -10,7 +10,7 @@ use moka::future::Cache;
 use tokio::sync::{broadcast, mpsc, RwLock, Semaphore};
 use tokio::task::JoinSet;
 
-use crate::history::ReleaseHistoryStore;
+use crate::history::{normalize_listing_guid, ReleaseHistoryStore};
 use crate::models::{
     DownloadArtifact, LogEntry, SearchOutcome, SearchRequest, TrackerCapabilities, TrackerConfig,
     TrackerHealthSnapshot, TrackerRelease, TrackerSearchDiagnostic,
@@ -25,6 +25,15 @@ use crate::transport::{
     TransportError,
 };
 use crate::webhooks::WebhookDispatcher;
+
+/// Результат инкрементального catch-up опроса одного трекера в Feed Engine.
+#[derive(Debug, Clone)]
+pub struct FeedCatchupResult {
+    pub releases: Vec<TrackerRelease>,
+    pub diagnostic: TrackerSearchDiagnostic,
+    pub pages_scanned: u32,
+    pub gap_detected: bool,
+}
 
 /// Событие потокового SSE-поиска (`GET /api/tws/v1/search/stream`).
 #[derive(Debug, Clone)]
@@ -783,11 +792,15 @@ impl SearchEngine {
                     let latency = started.elapsed().as_millis() as u64;
                     let used_gw = auth.used_gateway();
                     if let Some(fresh_cookie) = auth.take_refreshed_cookie() {
-                        let _ = self.store.save_session_cookie(tracker.id, &fresh_cookie).await;
+                        let fresh_ua = auth.take_refreshed_user_agent();
+                        let _ = self
+                            .store
+                            .save_session_cookie_with_ua(tracker.id, &fresh_cookie, fresh_ua.as_deref())
+                            .await;
                         self.push_log(
                             "info",
                             &tracker.slug,
-                            format!("Session cookie refreshed via External Gateway ({mirror})"),
+                            format!("Session cookie + UA refreshed via External Gateway ({mirror})"),
                         )
                         .await;
                     }
@@ -854,18 +867,23 @@ impl SearchEngine {
         )
     }
 
-    /// Автономный сбор ленты свежих раздач одного трекера через `adapter.fetch_latest()`
-    /// (в хронологическом порядке, без сортировки по сидерам и без обрезки общим лимитом поиска).
-    pub async fn poll_tracker_latest(
+    /// Инкрементальный сбор ленты свежих раздач одного трекера через `adapter.fetch_latest_page()`
+    /// с пагинацией catch-up до `prev_top_guid` и обнаружением разрывов (`gap_detected`).
+    pub async fn poll_tracker_latest_catchup(
         &self,
         tracker: TrackerConfig,
-        limit: usize,
-    ) -> (Vec<TrackerRelease>, TrackerSearchDiagnostic) {
+        prev_top_guid: Option<&str>,
+        max_pages: usize,
+        per_page_limit: usize,
+    ) -> FeedCatchupResult {
         let started = Instant::now();
+        let max_pages = max_pages.clamp(1, 5);
+        let prev_norm = prev_top_guid.map(normalize_listing_guid);
+
         if let Some((state, remaining_secs)) = self.active_cooldown(tracker.id).await {
-            return (
-                Vec::new(),
-                TrackerSearchDiagnostic {
+            return FeedCatchupResult {
+                releases: Vec::new(),
+                diagnostic: TrackerSearchDiagnostic {
                     indexer_id: tracker.id,
                     slug: tracker.slug,
                     name: tracker.name,
@@ -878,7 +896,9 @@ impl SearchEngine {
                     mirror: None,
                     via_gateway: false,
                 },
-            );
+                pages_scanned: 0,
+                gap_detected: false,
+            };
         }
 
         let adapter = {
@@ -889,9 +909,9 @@ impl SearchEngine {
             adapter_for_slug(&tracker.slug, &guard)
         };
         let Some(adapter) = adapter else {
-            return (
-                Vec::new(),
-                TrackerSearchDiagnostic {
+            return FeedCatchupResult {
+                releases: Vec::new(),
+                diagnostic: TrackerSearchDiagnostic {
                     indexer_id: tracker.id,
                     slug: tracker.slug,
                     name: tracker.name,
@@ -904,7 +924,9 @@ impl SearchEngine {
                     mirror: None,
                     via_gateway: false,
                 },
-            );
+                pages_scanned: 0,
+                gap_detected: false,
+            };
         };
 
         let client = match self.client_pool.search_client(&tracker).await {
@@ -915,9 +937,9 @@ impl SearchEngine {
                     format!("HTTP client error: {err}"),
                 );
                 self.record_failure(tracker.id, &te, None).await;
-                return (
-                    Vec::new(),
-                    TrackerSearchDiagnostic {
+                return FeedCatchupResult {
+                    releases: Vec::new(),
+                    diagnostic: TrackerSearchDiagnostic {
                         indexer_id: tracker.id,
                         slug: tracker.slug,
                         name: tracker.name,
@@ -930,7 +952,9 @@ impl SearchEngine {
                         mirror: None,
                         via_gateway: false,
                     },
-                );
+                    pages_scanned: 0,
+                    gap_detected: false,
+                };
             }
         };
 
@@ -956,11 +980,11 @@ impl SearchEngine {
 
             self.acquire_rate_limit(tracker.id, tracker.rate_limit_per_min)
                 .await;
-            let mut attempt_res = adapter
-                .fetch_latest(&client, mirror, &tracker, &auth, limit)
+            let mut page0_res = adapter
+                .fetch_latest_page(&client, mirror, &tracker, &auth, 0, per_page_limit)
                 .await;
 
-            if let Err(ref err) = attempt_res {
+            if let Err(ref err) = page0_res {
                 let te = TransportError::from_anyhow(err);
                 if te.state == AccessState::SessionExpired
                     && !relogin_attempted
@@ -976,24 +1000,81 @@ impl SearchEngine {
                         let _ = self.store.save_session_cookie(tracker.id, &new_cookie).await;
                         self.acquire_rate_limit(tracker.id, tracker.rate_limit_per_min)
                             .await;
-                        attempt_res = adapter
-                            .fetch_latest(&client, mirror, &tracker, &auth, limit)
+                        page0_res = adapter
+                            .fetch_latest_page(&client, mirror, &tracker, &auth, 0, per_page_limit)
                             .await;
                     }
                 }
             }
 
-            match attempt_res {
-                Ok(items) => {
+            match page0_res {
+                Ok(page0_items) => {
+                    let mut collected: Vec<TrackerRelease> = Vec::new();
+                    let mut seen_guids: std::collections::HashSet<String> =
+                        std::collections::HashSet::new();
+                    let mut pages_scanned: u32 = 1;
+
+                    let (mut reached_prev, _) = append_feed_page(
+                        page0_items,
+                        prev_norm.as_deref(),
+                        &mut seen_guids,
+                        &mut collected,
+                    );
+
+                    // Catch-up по следующим страницам, если предыдущий checkpoint ещё не достигнут
+                    if !reached_prev && prev_norm.is_some() && !collected.is_empty() {
+                        for page in 1..max_pages {
+                            self.acquire_rate_limit(tracker.id, tracker.rate_limit_per_min)
+                                .await;
+                            match adapter
+                                .fetch_latest_page(
+                                    &client,
+                                    mirror,
+                                    &tracker,
+                                    &auth,
+                                    page,
+                                    per_page_limit,
+                                )
+                                .await
+                            {
+                                Ok(next_items) if next_items.is_empty() => break,
+                                Ok(next_items) => {
+                                    pages_scanned += 1;
+                                    let (hit_prev, added) = append_feed_page(
+                                        next_items,
+                                        prev_norm.as_deref(),
+                                        &mut seen_guids,
+                                        &mut collected,
+                                    );
+                                    if hit_prev {
+                                        reached_prev = true;
+                                        break;
+                                    }
+                                    if added == 0 {
+                                        break;
+                                    }
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                    }
+
+                    let gap_detected =
+                        prev_norm.is_some() && !reached_prev && !collected.is_empty();
                     let latency = started.elapsed().as_millis() as u64;
                     let used_gw = auth.used_gateway();
                     if let Some(fresh_cookie) = auth.take_refreshed_cookie() {
-                        let _ = self.store.save_session_cookie(tracker.id, &fresh_cookie).await;
+                        let fresh_ua = auth.take_refreshed_user_agent();
+                        let _ = self
+                            .store
+                            .save_session_cookie_with_ua(tracker.id, &fresh_cookie, fresh_ua.as_deref())
+                            .await;
                     }
                     self.record_success(tracker.id, latency, mirror).await;
-                    return (
-                        items.clone(),
-                        TrackerSearchDiagnostic {
+                    let count = collected.len();
+                    return FeedCatchupResult {
+                        releases: collected,
+                        diagnostic: TrackerSearchDiagnostic {
                             indexer_id: tracker.id,
                             slug: tracker.slug,
                             name: tracker.name,
@@ -1001,12 +1082,14 @@ impl SearchEngine {
                             access_state: AccessState::Available,
                             http_status: Some(200),
                             latency_ms: latency,
-                            count: items.len(),
+                            count,
                             error: None,
                             mirror: Some(mirror.clone()),
                             via_gateway: used_gw,
                         },
-                    );
+                        pages_scanned,
+                        gap_detected,
+                    };
                 }
                 Err(err) => {
                     let te = TransportError::from_anyhow(&err);
@@ -1026,9 +1109,9 @@ impl SearchEngine {
         let latency = started.elapsed().as_millis() as u64;
         self.record_failure(tracker.id, &best_err, best_mirror.as_deref())
             .await;
-        (
-            Vec::new(),
-            TrackerSearchDiagnostic {
+        FeedCatchupResult {
+            releases: Vec::new(),
+            diagnostic: TrackerSearchDiagnostic {
                 indexer_id: tracker.id,
                 slug: tracker.slug,
                 name: tracker.name,
@@ -1041,7 +1124,9 @@ impl SearchEngine {
                 mirror: best_mirror,
                 via_gateway: auth.used_gateway(),
             },
-        )
+            pages_scanned: 0,
+            gap_detected: false,
+        }
     }
 
     pub async fn relogin_tracker(&self, tracker_id: u32) -> anyhow::Result<String> {
@@ -1122,10 +1207,11 @@ impl SearchEngine {
         let manual_cookie = self.store.decrypt_opt(&tracker.cookie_enc);
         let session_cookie = self.store.decrypt_opt(&tracker.session_cookie_enc);
         let gateway_token = self.store.decrypt_opt(&tracker.external_gateway_token_enc);
-        TrackerAuthContext::new(
+        TrackerAuthContext::with_user_agent(
             tracker.username.clone(),
             self.store.decrypt_opt(&tracker.password_enc),
             manual_cookie.or(session_cookie),
+            tracker.session_user_agent.clone(),
             tracker.external_gateway_url.clone(),
             gateway_token,
         )
@@ -1272,6 +1358,28 @@ fn estimate_outcome_bytes(key: &str, outcome: &SearchOutcome) -> u32 {
             + diag.mirror.as_ref().map_or(0, String::len);
     }
     bytes.clamp(128, u32::MAX as usize) as u32
+}
+
+fn append_feed_page(
+    items: Vec<TrackerRelease>,
+    prev_norm: Option<&str>,
+    seen_guids: &mut std::collections::HashSet<String>,
+    collected: &mut Vec<TrackerRelease>,
+) -> (bool, usize) {
+    let mut added = 0usize;
+    for rel in items {
+        let norm = normalize_listing_guid(&rel.guid);
+        if let Some(target) = prev_norm
+            && norm == target
+        {
+            return (true, added);
+        }
+        if seen_guids.insert(norm) {
+            collected.push(rel);
+            added += 1;
+        }
+    }
+    (false, added)
 }
 
 fn apply_limit(outcome: &mut SearchOutcome, limit: usize) {

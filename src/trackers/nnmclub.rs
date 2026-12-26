@@ -58,6 +58,58 @@ impl TrackerAdapter for NnmClubAdapter {
             Ok(parse_nnmclub_html(&html_text, base, cfg))
         })
     }
+
+    fn fetch_latest_page<'a>(
+        &'a self,
+        client: &'a Client,
+        base_url: &'a str,
+        cfg: &'a TrackerConfig,
+        auth: &'a TrackerAuthContext,
+        page: usize,
+        limit: usize,
+    ) -> BoxFuture<'a, anyhow::Result<Vec<TrackerRelease>>> {
+        Box::pin(async move {
+            let base = base_url.trim_end_matches('/');
+            let start = page.saturating_mul(50);
+            let url = if page == 0 {
+                format!("{base}/forum/tracker.php")
+            } else {
+                format!("{base}/forum/tracker.php?start={start}")
+            };
+            let has_cookie = auth
+                .cookie
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|c| !c.is_empty());
+            let sds = if has_cookie { "-1" } else { "4" };
+            let html_text = transport_post_form_html(
+                client,
+                &url,
+                &[
+                    ("f[]", "-1"),
+                    ("o", "1"),
+                    ("s", "2"),
+                    ("tm", "-1"),
+                    ("shf", "1"),
+                    ("sha", "1"),
+                    ("ta", "-1"),
+                    ("sns", "-1"),
+                    ("sds", sds),
+                    ("nm", ""),
+                    ("submit", "Поиск"),
+                ],
+                cfg,
+                auth,
+                TrackerEncoding::Windows1251,
+            )
+            .await?;
+            let mut items = parse_nnmclub_html(&html_text, base, cfg);
+            if limit > 0 && items.len() > limit {
+                items.truncate(limit);
+            }
+            Ok(items)
+        })
+    }
 }
 
 pub fn parse_nnmclub_html(html_text: &str, base_url: &str, cfg: &TrackerConfig) -> Vec<TrackerRelease> {

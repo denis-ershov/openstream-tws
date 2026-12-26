@@ -158,10 +158,25 @@ impl StateStore {
     }
 
     pub async fn save_session_cookie(&self, tracker_id: u32, cookie: &str) -> anyhow::Result<()> {
+        self.save_session_cookie_with_ua(tracker_id, cookie, None)
+            .await
+    }
+
+    /// Сохраняет сессионные cookies и (опционально) User-Agent от внешнего шлюза,
+    /// чтобы `cf_clearance` и аналогичные cookies продолжали работать в прямых HTTP-запросах.
+    pub async fn save_session_cookie_with_ua(
+        &self,
+        tracker_id: u32,
+        cookie: &str,
+        user_agent: Option<&str>,
+    ) -> anyhow::Result<()> {
         let enc = self.secret_box.encrypt(cookie)?;
         let mut guard = self.inner.write().await;
         if let Some(t) = guard.trackers.iter_mut().find(|t| t.id == tracker_id) {
             t.session_cookie_enc = Some(enc);
+            if let Some(ua) = user_agent.map(str::trim).filter(|s| !s.is_empty()) {
+                t.session_user_agent = Some(ua.to_string());
+            }
             t.session_updated_at = Some(Utc::now());
             Self::write_atomic(&self.path, &guard)?;
         }
@@ -171,11 +186,13 @@ impl StateStore {
     pub async fn clear_session_cookie(&self, tracker_id: u32) -> anyhow::Result<()> {
         let mut guard = self.inner.write().await;
         if let Some(t) = guard.trackers.iter_mut().find(|t| t.id == tracker_id)
-            && t.session_cookie_enc.is_some() {
-                t.session_cookie_enc = None;
-                t.session_updated_at = None;
-                Self::write_atomic(&self.path, &guard)?;
-            }
+            && (t.session_cookie_enc.is_some() || t.session_user_agent.is_some())
+        {
+            t.session_cookie_enc = None;
+            t.session_user_agent = None;
+            t.session_updated_at = None;
+            Self::write_atomic(&self.path, &guard)?;
+        }
         Ok(())
     }
 
@@ -542,6 +559,7 @@ pub fn default_trackers(default_timeout_secs: u64) -> Vec<TrackerConfig> {
             password_enc: None,
             cookie_enc: None,
             session_cookie_enc: None,
+            session_user_agent: None,
             session_updated_at: None,
         },
         TrackerConfig {
@@ -562,6 +580,7 @@ pub fn default_trackers(default_timeout_secs: u64) -> Vec<TrackerConfig> {
             password_enc: None,
             cookie_enc: None,
             session_cookie_enc: None,
+            session_user_agent: None,
             session_updated_at: None,
         },
         TrackerConfig {
@@ -585,6 +604,7 @@ pub fn default_trackers(default_timeout_secs: u64) -> Vec<TrackerConfig> {
             password_enc: None,
             cookie_enc: None,
             session_cookie_enc: None,
+            session_user_agent: None,
             session_updated_at: None,
         },
         TrackerConfig {
@@ -608,6 +628,7 @@ pub fn default_trackers(default_timeout_secs: u64) -> Vec<TrackerConfig> {
             password_enc: None,
             cookie_enc: None,
             session_cookie_enc: None,
+            session_user_agent: None,
             session_updated_at: None,
         },
         TrackerConfig {
@@ -631,6 +652,7 @@ pub fn default_trackers(default_timeout_secs: u64) -> Vec<TrackerConfig> {
             password_enc: None,
             cookie_enc: None,
             session_cookie_enc: None,
+            session_user_agent: None,
             session_updated_at: None,
         },
         TrackerConfig {
@@ -654,6 +676,7 @@ pub fn default_trackers(default_timeout_secs: u64) -> Vec<TrackerConfig> {
             password_enc: None,
             cookie_enc: None,
             session_cookie_enc: None,
+            session_user_agent: None,
             session_updated_at: None,
         },
         TrackerConfig {
@@ -674,6 +697,7 @@ pub fn default_trackers(default_timeout_secs: u64) -> Vec<TrackerConfig> {
             password_enc: None,
             cookie_enc: None,
             session_cookie_enc: None,
+            session_user_agent: None,
             session_updated_at: None,
         },
         TrackerConfig {
@@ -697,6 +721,7 @@ pub fn default_trackers(default_timeout_secs: u64) -> Vec<TrackerConfig> {
             password_enc: None,
             cookie_enc: None,
             session_cookie_enc: None,
+            session_user_agent: None,
             session_updated_at: None,
         },
     ]

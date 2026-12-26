@@ -100,11 +100,27 @@ impl TrackerAdapter for SelezenAdapter {
         auth: &'a TrackerAuthContext,
         limit: usize,
     ) -> BoxFuture<'a, anyhow::Result<Vec<TrackerRelease>>> {
+        self.fetch_latest_page(client, base_url, cfg, auth, 0, limit)
+    }
+
+    fn fetch_latest_page<'a>(
+        &'a self,
+        client: &'a Client,
+        base_url: &'a str,
+        cfg: &'a TrackerConfig,
+        auth: &'a TrackerAuthContext,
+        page: usize,
+        limit: usize,
+    ) -> BoxFuture<'a, anyhow::Result<Vec<TrackerRelease>>> {
         Box::pin(async move {
             let base = base_url.trim_end_matches('/');
+            let url = if page == 0 {
+                format!("{base}/")
+            } else {
+                format!("{base}/page/{}/", page + 1)
+            };
             let html_text =
-                transport_get_html(client, &format!("{base}/"), cfg, auth, TrackerEncoding::Utf8)
-                    .await?;
+                transport_get_html(client, &url, cfg, auth, TrackerEncoding::Utf8).await?;
             let mut items = parse_selezen_html(&html_text, base, cfg);
             if limit > 0 && items.len() > limit {
                 items.truncate(limit);
