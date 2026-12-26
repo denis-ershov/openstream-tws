@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="tws-bg" x1="4" y1="4" x2="60" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6d4aff"/>
+      <stop offset="60%" stop-color="#4f46e5"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#tws-bg)"/>
+  <path d="M20 22V34C20 40.627 25.373 46 32 46C38.627 46 44 40.627 44 34V22" stroke="#ffffff" stroke-width="6" stroke-linecap="round"/>
+  <line x1="20" y1="22" x2="20" y2="27" stroke="#c4b5fd" stroke-width="6" stroke-linecap="round"/>
+  <line x1="44" y1="22" x2="44" y2="27" stroke="#6ee7b7" stroke-width="6" stroke-linecap="round"/>
+  <circle cx="32" cy="24" r="5" fill="#6ee7b7"/>
+  <path d="M25.5 17.5C27.3 15.8 29.5 15 32 15C34.5 15 36.7 15.8 38.5 17.5" stroke="#ffffff" stroke-width="3" stroke-linecap="round" opacity="0.88"/>
+</svg>

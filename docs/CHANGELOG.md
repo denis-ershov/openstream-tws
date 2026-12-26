@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-26 · v0.2.2 · Фикс кеша ассетов Cloudflare (cache-busting), иконка Magnet Beacon и улучшение верстки
+
+- Изменённые и добавленные файлы: `src/api/ui.rs`, `ui/favicon.svg`, `ui/index.html`, `ui/app.css`, `ui/app.js`, `Cargo.toml`, `docs/ARCHITECTURE.md`, `docs/CHANGELOG.md`.
+- **Устранена поломка верстки и ложные перезагрузки вкладок за Cloudflare:** в `src/api/ui.rs` внедрён автоматический content-hash cache-busting (`?v={{V}}` на `/app.css`, `/app.js`, `/theme-init.js`, `/favicon.svg`), `Cache-Control: no-store` для HTML-страниц и `immutable` для версионированных ассетов. Добавлены unit-тесты на версионирование и SPA-маршруты.
+- **Иконка проекта (вариант 5 — Magnet Beacon):** добавлен векторный `ui/favicon.svg`, подключённый как favicon и логотип в шапке и на экране входа.
+- **Улучшение верстки и технической части:** центрированная шапка `.topbar-inner` для ultrawide/4K, Container Queries (`@container search-panel`) для панели поиска и фильтров, вынесенный футер фильтров с кнопкой «Сбросить фильтры», векторные SVG-иконки переключателя темы (`System / Light / Dark`), делегированный SPA-роутинг `[data-nav]`, `scroll-padding-top` и адаптивные touch-targets (`44px` при `pointer: coarse`).
+
 ## 2026-12-26 · v0.2.1 · URL-навигация Admin UI, тогл трекеров и темы (Light / Dark / System)
 
 - Изменённые и добавленные файлы: `ui/theme-init.js`, `ui/index.html`, `ui/app.css`, `ui/app.js`, `Cargo.toml`, `docs/CHANGELOG.md`.

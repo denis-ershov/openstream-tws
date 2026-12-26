@@ -38,4 +38,5 @@ AniSync / Sonarr / Radarr / Admin UI (RU/EN)
 - Один статический бинарник без внешних зависимостей (БД, Redis, браузер).
 - Для 4 трекеров (`NoNaMe Club`, `BigFANGroup`, `Kinozal`, `RuTracker`) используется кодировка `windows-1251` как для HTML-ответов, так и для URL/form-кодирования поисковых запросов (`encoding_rs`).
 - Для трекеров с проблемным/истёкшим TLS-сертификатом (например, `torrent.by`) поддерживается изолированный per-tracker флаг `allow_insecure_tls`, не ослабляющий проверку TLS для остальных трекеров.
+- Встроенный UI (`rust-embed`, `src/api/ui.rs`) использует SPA-маршрутизацию (`/search`, `/trackers`, `/clients`, `/system`), `Cache-Control: no-store` для HTML и автоматический content-hash cache-busting `?v=<version-hash>` с `immutable` для CSS/JS/SVG — это исключает рассинхрон ассетов за Cloudflare и браузерным кешем.
 - Рекомендуется запускать контейнер с явными DNS (`1.1.1.1`, `8.8.8.8`) и при необходимости указывать per-tracker `SOCKS5`/`HTTP` прокси прямо в админке.

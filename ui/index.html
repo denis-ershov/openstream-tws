@@ -2,28 +2,35 @@
 <html lang="ru">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="color-scheme" content="light dark" />
-  <title>OpenStream TWS — Admin</title>
-  <script src="/theme-init.js"></script>
-  <link rel="stylesheet" href="/app.css" />
+  <title>OpenStream TWS — Torrent Watch Service</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v={{V}}" />
+  <script src="/theme-init.js?v={{V}}"></script>
+  <link rel="stylesheet" href="/app.css?v={{V}}" />
 </head>
 <body>
   <div id="login-view" class="login-shell hidden">
     <form id="login-form" class="card login-card">
       <div class="login-head">
         <div class="brand">
-          <span class="brand-dot"></span>
-          <div>
+          <img src="/favicon.svg?v={{V}}" alt="" class="brand-logo" width="38" height="38" aria-hidden="true" />
+          <div class="brand-text">
             <h1>OpenStream TWS</h1>
-            <p class="muted" data-i18n="login.subtitle">Лёгкий Rust-шлюз к торрент-трекерам</p>
+            <p class="muted" data-i18n="login.subtitle">Torrent Watch Service · Rust-шлюз к трекерам</p>
           </div>
         </div>
         <div class="head-controls">
           <div class="segmented theme-switch" role="group" data-i18n-aria="theme.groupLabel" aria-label="Тема оформления">
-            <button type="button" class="seg-btn theme-btn" data-theme-val="system" data-i18n-title="theme.system" title="Как в системе" aria-pressed="true">◐</button>
-            <button type="button" class="seg-btn theme-btn" data-theme-val="light" data-i18n-title="theme.light" title="Светлая" aria-pressed="false">☀</button>
-            <button type="button" class="seg-btn theme-btn" data-theme-val="dark" data-i18n-title="theme.dark" title="Тёмная" aria-pressed="false">☾</button>
+            <button type="button" class="seg-btn theme-btn" data-theme-val="system" data-i18n-title="theme.system" title="Как в системе" aria-pressed="true">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+            </button>
+            <button type="button" class="seg-btn theme-btn" data-theme-val="light" data-i18n-title="theme.light" title="Светлая тема" aria-pressed="false">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+            </button>
+            <button type="button" class="seg-btn theme-btn" data-theme-val="dark" data-i18n-title="theme.dark" title="Тёмная тема" aria-pressed="false">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+            </button>
           </div>
           <div class="segmented lang-switch" role="group" aria-label="Language">
             <button type="button" class="seg-btn lang-btn" data-lang="ru">RU</button>
@@ -39,7 +46,7 @@
         <span data-i18n="login.password">Пароль</span>
         <input id="login-pass" type="password" autocomplete="current-password" required />
       </label>
-      <p id="login-error" class="error hidden"></p>
+      <p id="login-error" class="error hidden" role="alert"></p>
       <button type="submit" class="btn btn-primary full" data-i18n="login.submit">Войти</button>
       <p class="muted tiny" data-i18n="login.protectionHint">Защита от перебора паролей и CSRF активны.</p>
     </form>
@@ -47,31 +54,41 @@
 
   <div id="app-view" class="app-shell hidden">
     <header class="topbar">
-      <a class="brand brand-link" href="/search" data-nav="search">
-        <span class="brand-dot"></span>
-        <div>
-          <strong>OpenStream TWS</strong>
-          <span id="app-version" class="badge muted-badge">v0.2.1</span>
+      <div class="topbar-inner">
+        <a class="brand brand-link" href="/search" data-nav="search">
+          <img src="/favicon.svg?v={{V}}" alt="" class="brand-logo" width="32" height="32" aria-hidden="true" />
+          <div class="brand-inline">
+            <span class="brand-name">OpenStream TWS</span>
+            <span id="app-version" class="badge muted-badge">v0.2.2</span>
+          </div>
+        </a>
+
+        <nav class="tabs" aria-label="Основная навигация">
+          <a class="tab active" href="/search" data-tab="search" data-nav="search" aria-current="page" data-i18n="tabs.search">Поиск</a>
+          <a class="tab" href="/trackers" data-tab="trackers" data-nav="trackers" data-i18n="tabs.trackers">Трекеры</a>
+          <a class="tab" href="/clients" data-tab="clients" data-nav="clients" data-i18n="tabs.clients">API и клиенты</a>
+          <a class="tab" href="/system" data-tab="system" data-nav="system" data-i18n="tabs.system">Система и безопасность</a>
+        </nav>
+
+        <div class="topbar-actions">
+          <div class="segmented theme-switch" role="group" data-i18n-aria="theme.groupLabel" aria-label="Тема оформления">
+            <button type="button" class="seg-btn theme-btn" data-theme-val="system" data-i18n-title="theme.system" title="Как в системе" aria-pressed="true">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+            </button>
+            <button type="button" class="seg-btn theme-btn" data-theme-val="light" data-i18n-title="theme.light" title="Светлая тема" aria-pressed="false">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+            </button>
+            <button type="button" class="seg-btn theme-btn" data-theme-val="dark" data-i18n-title="theme.dark" title="Тёмная тема" aria-pressed="false">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+            </button>
+          </div>
+          <div class="segmented lang-switch" role="group" aria-label="Language">
+            <button type="button" class="seg-btn lang-btn" data-lang="ru">RU</button>
+            <button type="button" class="seg-btn lang-btn" data-lang="en">EN</button>
+          </div>
+          <button id="btn-clear-cache" class="btn btn-secondary btn-sm" type="button" data-i18n="actions.clearCache">Сбросить кэш</button>
+          <button id="btn-logout" class="btn btn-ghost btn-sm" type="button" data-i18n="actions.logout">Выйти</button>
         </div>
-      </a>
-      <nav class="tabs" aria-label="Основная навигация">
-        <a class="tab active" href="/search" data-tab="search" data-nav="search" aria-current="page" data-i18n="tabs.search">Поиск</a>
-        <a class="tab" href="/trackers" data-tab="trackers" data-nav="trackers" data-i18n="tabs.trackers">Трекеры</a>
-        <a class="tab" href="/clients" data-tab="clients" data-nav="clients" data-i18n="tabs.clients">API и клиенты</a>
-        <a class="tab" href="/system" data-tab="system" data-nav="system" data-i18n="tabs.system">Система и безопасность</a>
-      </nav>
-      <div class="topbar-actions">
-        <div class="segmented theme-switch" role="group" data-i18n-aria="theme.groupLabel" aria-label="Тема оформления">
-          <button type="button" class="seg-btn theme-btn" data-theme-val="system" data-i18n-title="theme.system" title="Как в системе" aria-pressed="true">◐</button>
-          <button type="button" class="seg-btn theme-btn" data-theme-val="light" data-i18n-title="theme.light" title="Светлая" aria-pressed="false">☀</button>
-          <button type="button" class="seg-btn theme-btn" data-theme-val="dark" data-i18n-title="theme.dark" title="Тёмная" aria-pressed="false">☾</button>
-        </div>
-        <div class="segmented lang-switch" role="group" aria-label="Language">
-          <button type="button" class="seg-btn lang-btn" data-lang="ru">RU</button>
-          <button type="button" class="seg-btn lang-btn" data-lang="en">EN</button>
-        </div>
-        <button id="btn-clear-cache" class="btn btn-secondary" type="button" data-i18n="actions.clearCache">Сбросить кэш</button>
-        <button id="btn-logout" class="btn btn-ghost" type="button" data-i18n="actions.logout">Выйти</button>
       </div>
     </header>
 
@@ -151,6 +168,9 @@
               <span data-i18n="filters.minSeeders">Мин. сидов</span>
               <input id="f-min-seeders" type="number" min="0" placeholder="0" />
             </label>
+          </div>
+
+          <div class="filters-footer">
             <div class="filter-toggles">
               <label class="checkbox-inline">
                 <input id="f-subtitles" type="checkbox" />
@@ -161,6 +181,7 @@
                 <span data-i18n="filters.onlyVideo">Только видео</span>
               </label>
             </div>
+            <button id="btn-reset-filters" type="button" class="btn btn-ghost btn-sm" data-i18n="filters.reset">Сбросить фильтры</button>
           </div>
         </form>
 
@@ -174,7 +195,7 @@
       <section id="tab-trackers" class="tab-panel">
         <div class="section-head">
           <h2><span data-i18n="trackers.title">Трекеры</span> (<span id="trackers-count">8</span>)</h2>
-          <button id="btn-refresh-trackers" class="btn btn-secondary" type="button" data-i18n="trackers.refresh">Обновить статус</button>
+          <button id="btn-refresh-trackers" class="btn btn-secondary btn-sm" type="button" data-i18n="trackers.refresh">Обновить статус</button>
         </div>
         <div id="trackers-grid" class="trackers-grid"></div>
       </section>
@@ -211,7 +232,7 @@
         <div id="new-key-banner" class="card new-key-banner mt-16 hidden">
           <div class="section-head">
             <strong data-i18n="clients.newKeyTitle">Новый API-ключ создан</strong>
-            <button type="button" id="btn-close-new-key" class="btn btn-ghost btn-sm">✕</button>
+            <button type="button" id="btn-close-new-key" class="btn btn-ghost btn-sm" aria-label="Close">✕</button>
           </div>
           <p class="muted" data-i18n="clients.newKeyHint">Сохраните ключ сейчас. В хранилище он зашифрован AES-256-GCM и скрыт по умолчанию.</p>
           <div class="new-key-row">
@@ -228,7 +249,7 @@
               <label class="checkbox-inline"><input type="checkbox" class="scope-cb" value="search" checked /><span>search</span></label>
               <label class="checkbox-inline"><input type="checkbox" class="scope-cb" value="download" checked /><span>download</span></label>
               <label class="checkbox-inline"><input type="checkbox" class="scope-cb" value="read_trackers" checked /><span>trackers</span></label>
-              <button type="submit" class="btn btn-primary" data-i18n="clients.createKey">Создать ключ</button>
+              <button type="submit" class="btn btn-primary btn-sm" data-i18n="clients.createKey">Создать ключ</button>
             </form>
           </div>
           <div id="apikeys-list" class="stack"></div>
@@ -256,7 +277,7 @@
                 <option value="security" data-i18n="logs.filterSecurity">Безопасность</option>
                 <option value="errors" data-i18n="logs.filterErrors">Предупреждения и ошибки</option>
               </select>
-              <button id="btn-refresh-logs" class="btn btn-secondary" type="button" data-i18n="logs.refresh">Обновить</button>
+              <button id="btn-refresh-logs" class="btn btn-secondary btn-sm" type="button" data-i18n="logs.refresh">Обновить</button>
             </div>
           </div>
           <div id="logs-list" class="logs-list"></div>
@@ -270,7 +291,7 @@
     <form id="tracker-form" method="dialog" class="modal-card">
       <div class="section-head">
         <h3 id="modal-tracker-title" data-i18n="modal.title">Настройка трекера</h3>
-        <button type="button" id="modal-close" class="btn btn-ghost">✕</button>
+        <button type="button" id="modal-close" class="btn btn-ghost btn-sm" aria-label="Close">✕</button>
       </div>
       <input type="hidden" id="edit-id" />
       <label class="checkbox-inline">
@@ -320,7 +341,7 @@
     </form>
   </dialog>
 
-  <div id="toast" class="toast hidden"></div>
-  <script src="/app.js"></script>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  <script src="/app.js?v={{V}}"></script>
 </body>
 </html>

@@ -3,7 +3,7 @@ const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 
 const I18N = {
   ru: {
-    'login.subtitle': 'Лёгкий Rust-шлюз к торрент-трекерам',
+    'login.subtitle': 'Torrent Watch Service · Rust-шлюз к трекерам',
     'login.username': 'Логин',
     'login.password': 'Пароль',
     'login.submit': 'Войти',
@@ -70,6 +70,7 @@ const I18N = {
     'filters.minSeeders': 'Мин. сидов',
     'filters.subtitles': 'С субтитрами',
     'filters.onlyVideo': 'Только видео',
+    'filters.reset': 'Сбросить фильтры',
     'filters.any': 'Любое',
     'trackers.title': 'Трекеры',
     'trackers.refresh': 'Обновить статус',
@@ -161,7 +162,7 @@ const I18N = {
     'toast.reloginOk': 'Сессия обновлена ({mirror})',
   },
   en: {
-    'login.subtitle': 'Lightweight Rust torrent tracker gateway',
+    'login.subtitle': 'Torrent Watch Service · Rust tracker gateway',
     'login.username': 'Username',
     'login.password': 'Password',
     'login.submit': 'Sign in',
@@ -228,6 +229,7 @@ const I18N = {
     'filters.minSeeders': 'Min seeders',
     'filters.subtitles': 'Has subtitles',
     'filters.onlyVideo': 'Video only',
+    'filters.reset': 'Reset filters',
     'filters.any': 'Any',
     'trackers.title': 'Trackers',
     'trackers.refresh': 'Refresh status',
@@ -872,15 +874,30 @@ $$('.lang-btn').forEach((b) => {
   };
 });
 
-$$('[data-nav]').forEach((link) => {
-  link.onclick = (e) => {
-    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
-      return;
-    }
-    e.preventDefault();
-    switchTab(link.dataset.nav, { push: true });
-  };
+document.addEventListener('click', (e) => {
+  const link = e.target.closest?.('[data-nav]');
+  if (!link) return;
+  if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
+    return;
+  }
+  e.preventDefault();
+  switchTab(link.dataset.nav, { push: true });
 });
+
+$('#btn-reset-filters').onclick = () => {
+  $('#f-quality').value = '';
+  $('#f-hdr').value = '';
+  $('#f-audio').value = '';
+  $('#f-studio').value = '';
+  $('#f-tracker').value = '';
+  $('#f-sort').value = 'seeders';
+  $('#f-min-seeders').value = '';
+  $('#f-subtitles').checked = false;
+  $('#f-only-video').checked = true;
+  if ($('#search-q').value.trim() || $('#search-imdb').value.trim()) {
+    executeSearch(true);
+  }
+};
 
 $('#logs-filter').onchange = () => {
   if (state.overview) renderSystem(state.overview, state.logs);

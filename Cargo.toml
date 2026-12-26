@@ -1,6 +1,6 @@
 [package]
 name = "openstream-tws"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 description = "OpenStream TWS — lightweight Rust API-first torrent tracker gateway (Prowlarr + Torznab + Admin UI)"
 license = "MIT"
