@@ -129,6 +129,8 @@ impl DeclarativeTrackerSpec {
             allow_insecure_tls: self.allow_insecure_tls,
             timeout_secs: self.timeout_secs.clamp(3, 60),
             rate_limit_per_min: self.rate_limit_per_min.clamp(5, 300),
+            external_gateway_url: None,
+            external_gateway_token_enc: None,
             username: None,
             password_enc: None,
             cookie_enc: None,
@@ -136,6 +138,162 @@ impl DeclarativeTrackerSpec {
             session_updated_at: None,
         })
     }
+}
+
+/// Сохраняет и валидирует декларативный YAML-адаптер в `<data_dir>/trackers/<slug>.yaml`.
+pub fn save_declarative_yaml(
+    data_dir: &Path,
+    yaml_content: &str,
+) -> anyhow::Result<(DeclarativeTrackerSpec, TrackerConfig)> {
+    let spec: DeclarativeTrackerSpec = serde_yml::from_str(yaml_content)
+        .map_err(|e| anyhow::anyhow!("Invalid YAML syntax: {e}"))?;
+    let slug_clean = spec.slug.trim().to_ascii_lowercase();
+    if slug_clean.is_empty()
+        || !slug_clean
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+    {
+        anyhow::bail!("Invalid tracker slug '{slug_clean}' (allowed: a-z, 0-9, _, -)");
+    }
+    if spec.id < 100 {
+        anyhow::bail!("Custom declarative tracker id must be >= 100 (1..99 reserved for built-ins)");
+    }
+    let cfg = spec.to_tracker_config()?;
+    let dir = data_dir.join("trackers");
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{slug_clean}.yaml"));
+    std::fs::write(&path, yaml_content)?;
+    Ok((spec, cfg))
+}
+
+/// Удаляет YAML-файл декларативного адаптера `<data_dir>/trackers/<slug>.yaml`.
+pub fn delete_declarative_yaml(data_dir: &Path, slug: &str) -> anyhow::Result<bool> {
+    let clean = slug.trim().to_ascii_lowercase();
+    if !clean
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+    {
+        anyhow::bail!("Invalid slug");
+    }
+    let dir = data_dir.join("trackers");
+    let mut removed = false;
+    for ext in ["yaml", "yml"] {
+        let p = dir.join(format!("{clean}.{ext}"));
+        if p.exists() {
+            std::fs::remove_file(&p)?;
+            removed = true;
+        }
+    }
+    Ok(removed)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogTemplate {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub engine: &'static str,
+    pub description: &'static str,
+    pub yaml: &'static str,
+}
+
+/// Встроенный каталог шаблонов декларативных YAML-адаптеров для добавления трекеров без пересборки.
+pub fn catalog_templates() -> Vec<CatalogTemplate> {
+    vec![
+        CatalogTemplate {
+            id: "torrentpier",
+            name: "TorrentPier / phpBB Forum",
+            engine: "TorrentPier",
+            description: "Классический форумный трекер (windows-1251, POST /forum/tracker.php)",
+            yaml: r#"id: 101
+slug: custom_torrentpier
+name: Custom TorrentPier
+enabled: false
+requires_auth: false
+mirrors:
+  - https://example-tracker.org
+encoding: windows-1251
+method: POST
+search_path: "/forum/tracker.php"
+form_fields:
+  nm: "{query}"
+  o: "10"
+  s: "2"
+timeout_secs: 12
+rate_limit_per_min: 20
+supports_imdb: false
+supports_movies: true
+supports_tv: true
+supports_anime: true
+selectors:
+  row: "table#tor-tbl > tbody > tr"
+  title: "a.tLink"
+  download: "a.tr-dl"
+  seeders: "b.seedmed"
+  leechers: "td.leechmed"
+"#,
+        },
+        CatalogTemplate {
+            id: "tbdev",
+            name: "TBDev / Browse Table",
+            engine: "TBDev",
+            description: "Трекеры на базе TBDev (GET /browse.php?search={query})",
+            yaml: r#"id: 102
+slug: custom_tbdev
+name: Custom TBDev
+enabled: false
+requires_auth: false
+mirrors:
+  - https://example-tbdev.org
+encoding: windows-1251
+method: GET
+search_path: "/browse.php?search={query}"
+timeout_secs: 12
+rate_limit_per_min: 20
+supports_imdb: false
+supports_movies: true
+supports_tv: true
+supports_anime: true
+selectors:
+  row: "table.embedded tr"
+  title: "a[href^='details.php?id=']"
+  download: "a[href^='download.php?id=']"
+  size: "td:nth-child(5)"
+  seeders: "td:nth-child(6)"
+  leechers: "td:nth-child(7)"
+"#,
+        },
+        CatalogTemplate {
+            id: "generic_utf8",
+            name: "Generic UTF-8 Magnet Table",
+            engine: "Generic HTML",
+            description: "Публичный UTF-8 трекер с magnet-ссылками и GET-поиском",
+            yaml: r#"id: 103
+slug: custom_utf8
+name: Custom UTF-8 Tracker
+enabled: false
+requires_auth: false
+mirrors:
+  - https://example-public.org
+encoding: utf-8
+method: GET
+search_path: "/search?q={query}"
+timeout_secs: 12
+rate_limit_per_min: 25
+supports_imdb: true
+supports_movies: true
+supports_tv: true
+supports_anime: true
+selectors:
+  row: "table.torrents tbody tr"
+  title: "td.title a"
+  magnet: "a[href^='magnet:?xt=']"
+  size: "td.size"
+  seeders: "td.seeders"
+  leechers: "td.leechers"
+"#,
+        },
+    ]
 }
 
 /// Загружает все декларативные YAML-адаптеры из `<data_dir>/trackers/*.yaml|*.yml`.

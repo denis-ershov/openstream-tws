@@ -1,5 +1,21 @@
 # Changelog
 
+## 2026-12-26 · v1.0.0 · Stable Release (Tracker Diagnostics, Cookie Wizard, Autonomous Feed Engine, HMAC Webhooks, YAML Hot-Reload Catalog, Full MCP & Integration Tests)
+
+- Изменённые и добавленные файлы: `Cargo.toml`, `crates/openstream-release-parser/Cargo.toml`, `src/lib.rs`, `src/main.rs`, `src/feed.rs`, `src/webhooks.rs`, `src/transport/diagnose.rs`, `src/transport/mod.rs`, `src/trackers/declarative.rs`, `src/engine.rs`, `src/history.rs`, `src/models.rs`, `src/config.rs`, `src/storage.rs`, `src/api/mod.rs`, `src/api/admin.rs`, `src/api/mcp.rs`, `src/api/metrics.rs`, `src/api/openapi.rs`, `ui/index.html`, `ui/app.css`, `ui/app.js`, `tests/integration_api.rs`, `.env.example`, `docker-compose.yml`, `README.md`, `docs/ARCHITECTURE.md`, `docs/API_ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/CHANGELOG.md`.
+- **Advanced Transport & Sessions (`v0.4.0`):**
+  - Добавлена глубокая диагностика трекеров (`POST /api/admin/trackers/{id}/diagnose` + модалка в Admin UI): проверка каждого зеркала, HTTP-статус, `Server`, `CF-Ray`, `AccessState` и персональные рекомендации.
+  - Мастер импорта Cookie (`normalize_imported_cookie`) в модалке трекера и на сервере: понимает заголовок `Cookie:`, команду `Copy as cURL` из DevTools и JSON-массив cookie из расширений браузера, плюс опция очистки сессий и поле `external_gateway_url`.
+  - MCP Server расширен до полной совместимости с реальными клиентами (`GET /mcp` discovery, согласование версий `2025-03-26` и `2024-11-05`, `resources/list`, `resources/read` для `tws://trackers`, `tws://recent`, `tws://feed`, `prompts/list`, `prompts/get`).
+- **Autonomous Release Monitoring (`v0.5.0`):**
+  - Добавлен **Tracker Feed Engine** (`src/feed.rs`, `TWS_FEED_INTERVAL_SECS=900`, `POST /api/admin/feed/run`, метрики `tws_feed_*`), автономно собирающий свежие раздачи с включённых трекеров в SQLite WAL (`history.db`) для `/api/tws/v1/changes`.
+  - Добавлены **Webhooks и подписки на события** (`src/webhooks.rs`, `/api/admin/webhooks*`, UI на вкладке `/history`): `HMAC-SHA256` подпись `X-TWS-Signature-256`, SSRF-защита (`validate_mirror_url` + `SafeDnsResolver` + запрет редиректов), retry/backoff и тестовая отправка.
+- **Plugin Ecosystem (`v0.6.0`):**
+  - Декларативные YAML-адаптеры переведены на горячую перезагрузку (`StdRwLock`, `/api/admin/adapters*`, `/api/admin/adapters/reload`) без пересборки и перезапуска сервиса, добавлен встроенный каталог шаблонов (`TorrentPier`, `TBDev`, `Generic UTF-8`) в Admin UI.
+- **Stable Release (`v1.0.0`):**
+  - Выделена библиотека `src/lib.rs` и добавлены сквозные HTTP интеграционные тесты `tests/integration_api.rs` (проверка Auth/Scopes, CSRF, SSRF Webhooks, YAML Hot-Reload, OpenAPI, Torznab, Prometheus, MCP tools/resources/prompts).
+  - Полная обратная совместимость с `v0.3.x` (`PersistedState.webhooks` и новые поля `TrackerConfig` имеют `#[serde(default)]`).
+
 ## 2026-12-26 · v0.3.1 · Stability & Hardening (аудит-фиксы P0/P1/P2)
 
 - Изменённые файлы: `Cargo.toml`, `crates/openstream-release-parser/Cargo.toml`, `src/models.rs`, `src/config.rs`, `src/security.rs`, `src/transport/classifier.rs`, `src/transport/client.rs`, `src/history.rs`, `src/engine.rs`, `src/main.rs`, `src/api/admin.rs`, `src/api/tws.rs`, `src/api/prowlarr.rs`, `src/api/torznab.rs`, `src/api/mcp.rs`, `src/api/metrics.rs`, `ui/index.html`, `.env.example`, `docker-compose.yml`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/CHANGELOG.md`.

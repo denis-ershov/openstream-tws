@@ -32,6 +32,7 @@ pub async fn prometheus_metrics(
     let (cache_hits, cache_misses) = state.engine.cache_stats();
     let history = state.history.stats_async().await;
     let history_dropped = state.engine.history_dropped_batches();
+    let feed = state.feed.status().await;
     let trackers = state.store.trackers().await;
 
     let mut out = String::with_capacity(2048);
@@ -69,6 +70,18 @@ pub async fn prometheus_metrics(
     out.push_str("# HELP tws_history_dropped_batches_total Batches dropped due to history writer backpressure.\n");
     out.push_str("# TYPE tws_history_dropped_batches_total counter\n");
     out.push_str(&format!("tws_history_dropped_batches_total {history_dropped}\n"));
+
+    out.push_str("# HELP tws_feed_enabled Whether autonomous Tracker Feed Engine is enabled.\n");
+    out.push_str("# TYPE tws_feed_enabled gauge\n");
+    out.push_str(&format!("tws_feed_enabled {}\n", if feed.enabled { 1 } else { 0 }));
+
+    out.push_str("# HELP tws_feed_runs_total Total autonomous feed polling runs completed.\n");
+    out.push_str("# TYPE tws_feed_runs_total counter\n");
+    out.push_str(&format!("tws_feed_runs_total {}\n", feed.runs_total));
+
+    out.push_str("# HELP tws_feed_last_fetched_releases Releases fetched during the last feed run.\n");
+    out.push_str("# TYPE tws_feed_last_fetched_releases gauge\n");
+    out.push_str(&format!("tws_feed_last_fetched_releases {}\n", feed.last_fetched_releases));
 
     if let Some(rss) = read_process_rss_bytes() {
         out.push_str("# HELP tws_process_resident_memory_bytes Resident memory size in bytes.\n");

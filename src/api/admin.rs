@@ -14,6 +14,10 @@ use crate::security::{
     constant_time_secret_eq, evaluate_security_posture, extract_client_ip, validate_mirror_url,
     validate_proxy_url,
 };
+use crate::trackers::declarative::{
+    catalog_templates, delete_declarative_yaml, load_declarative_specs, save_declarative_yaml,
+};
+use crate::transport::normalize_imported_cookie;
 
 #[derive(Debug, Deserialize)]
 pub struct LoginBody {
@@ -29,11 +33,34 @@ pub struct UpdateTrackerBody {
     pub allow_insecure_tls: Option<bool>,
     pub timeout_secs: Option<u64>,
     pub rate_limit_per_min: Option<u32>,
+    pub external_gateway_url: Option<String>,
+    pub external_gateway_token: Option<String>,
+    pub clear_external_gateway_token: Option<bool>,
     pub username: Option<String>,
     pub password: Option<String>,
     pub clear_password: Option<bool>,
     pub cookie: Option<String>,
     pub clear_cookie: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateWebhookBody {
+    pub name: String,
+    pub url: String,
+    #[serde(default)]
+    pub events: Vec<String>,
+    pub query_filter: Option<String>,
+    pub secret: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ToggleWebhookBody {
+    pub enabled: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SaveAdapterBody {
+    pub yaml: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -78,6 +105,8 @@ async fn to_public_view(state: &AppState, t: TrackerConfig) -> TrackerPublicView
         allow_insecure_tls: t.allow_insecure_tls,
         timeout_secs: t.timeout_secs,
         rate_limit_per_min: t.rate_limit_per_min,
+        external_gateway_url: t.external_gateway_url,
+        has_external_gateway_token: t.external_gateway_token_enc.is_some(),
         username: t.username,
         has_password: t.password_enc.is_some(),
         has_cookie: t.cookie_enc.is_some(),
@@ -257,6 +286,8 @@ pub async fn overview(State(state): State<AppState>, headers: HeaderMap) -> Resp
     let base_url = state.resolve_base_url(&headers);
     let (cache_hits, cache_misses) = state.engine.cache_stats();
     let history = state.history.stats_async().await;
+    let feed = state.feed.status().await;
+    let webhooks = state.store.list_webhooks_public().await;
 
     Json(serde_json::json!({
         "app": "OpenStream TWS",
@@ -268,6 +299,8 @@ pub async fn overview(State(state): State<AppState>, headers: HeaderMap) -> Resp
         "cacheMisses": cache_misses,
         "cacheTtlSecs": state.config.cache_ttl_secs,
         "history": history,
+        "feed": feed,
+        "webhooksCount": webhooks.len(),
         "trackers": views,
         "apiKeysCount": api_keys.len(),
         "defaultApiKeyMask": state.store.first_api_key_prefix().await,
@@ -342,6 +375,26 @@ pub async fn update_tracker(
         None
     };
 
+    let validated_gateway = if let Some(gw) = body.external_gateway_url {
+        let trimmed = gw.trim();
+        if trimmed.is_empty() {
+            Some(None)
+        } else {
+            match validate_proxy_url(trimmed) {
+                Ok(clean) => Some(Some(clean)),
+                Err(err) => {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({ "error": err.to_string() })),
+                    )
+                        .into_response();
+                }
+            }
+        }
+    } else {
+        None
+    };
+
     let updated = state
         .store
         .update_tracker(id, |t, secret_box| {
@@ -349,11 +402,20 @@ pub async fn update_tracker(
                 t.enabled = enabled;
             }
             if let Some(cleaned) = validated_mirrors
-                && !cleaned.is_empty() {
-                    t.mirrors = cleaned;
-                }
+                && !cleaned.is_empty()
+            {
+                t.mirrors = cleaned;
+            }
             if let Some(proxy_opt) = validated_proxy {
                 t.proxy_url = proxy_opt;
+            }
+            if let Some(gw_opt) = validated_gateway {
+                t.external_gateway_url = gw_opt;
+            }
+            if body.clear_external_gateway_token == Some(true) {
+                t.external_gateway_token_enc = None;
+            } else if let Some(tok) = body.external_gateway_token.filter(|s| !s.trim().is_empty()) {
+                t.external_gateway_token_enc = Some(secret_box.encrypt(tok.trim())?);
             }
             if let Some(allow_insecure) = body.allow_insecure_tls {
                 t.allow_insecure_tls = allow_insecure;
@@ -381,8 +443,11 @@ pub async fn update_tracker(
                 t.cookie_enc = None;
                 t.session_cookie_enc = None;
                 t.session_updated_at = None;
-            } else if let Some(cookie) = body.cookie.filter(|s| !s.trim().is_empty()) {
-                t.cookie_enc = Some(secret_box.encrypt(cookie.trim())?);
+            } else if let Some(raw_cookie) = body.cookie.filter(|s| !s.trim().is_empty()) {
+                // Мастер импорта cookie: понимает cURL, JSON-массив, заголовок Cookie: и чистую строку
+                let normalized =
+                    normalize_imported_cookie(&raw_cookie).unwrap_or_else(|| raw_cookie.trim().to_string());
+                t.cookie_enc = Some(secret_box.encrypt(&normalized)?);
             }
             Ok(())
         })
@@ -649,4 +714,268 @@ pub async fn recent_logs(
         return unauthorized();
     }
     Json(state.engine.recent_logs(q.limit.unwrap_or(100)).await).into_response()
+}
+
+/// `POST /api/admin/trackers/{id}/diagnose` — расширенная диагностика 403/TLS/CAPTCHA/сессии.
+pub async fn diagnose_tracker(
+    State(state): State<AppState>,
+    Path(id): Path<u32>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(code) = state.verify_admin_csrf(&headers).await {
+        return auth_err(code);
+    }
+    match state.engine.diagnose_tracker(id).await {
+        Ok(report) => Json(report).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+/// `POST /api/admin/feed/run` — принудительный запуск цикла Tracker Feed Engine.
+pub async fn run_feed_now(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(code) = state.verify_admin_csrf(&headers).await {
+        return auth_err(code);
+    }
+    let status = state.feed.run_once().await;
+    Json(status).into_response()
+}
+
+pub async fn list_webhooks(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if state.verify_admin_session(&headers).await.is_none() {
+        return unauthorized();
+    }
+    Json(state.store.list_webhooks_public().await).into_response()
+}
+
+pub async fn create_webhook(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CreateWebhookBody>,
+) -> Response {
+    if let Err(code) = state.verify_admin_csrf(&headers).await {
+        return auth_err(code);
+    }
+    let clean_url = match validate_mirror_url(&body.url) {
+        Ok(u) => u,
+        Err(err) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": err.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    match state
+        .store
+        .create_webhook(body.name, clean_url, body.events, body.query_filter, body.secret)
+        .await
+    {
+        Ok(view) => {
+            state
+                .engine
+                .push_log("info", "webhooks", format!("Webhook created: {}", view.name))
+                .await;
+            (StatusCode::CREATED, Json(view)).into_response()
+        }
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn toggle_webhook(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<ToggleWebhookBody>,
+) -> Response {
+    if let Err(code) = state.verify_admin_csrf(&headers).await {
+        return auth_err(code);
+    }
+    match state.store.toggle_webhook(&id, body.enabled).await {
+        Ok(Some(view)) => Json(view).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "Webhook not found" })),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn delete_webhook(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(code) = state.verify_admin_csrf(&headers).await {
+        return auth_err(code);
+    }
+    match state.store.delete_webhook(&id).await {
+        Ok(true) => {
+            state
+                .engine
+                .push_log("warn", "webhooks", format!("Webhook deleted (id={id})"))
+                .await;
+            Json(serde_json::json!({ "ok": true })).into_response()
+        }
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "Webhook not found" })),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn test_webhook(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(code) = state.verify_admin_csrf(&headers).await {
+        return auth_err(code);
+    }
+    match state.webhooks.send_test(&id).await {
+        Ok(code) => Json(serde_json::json!({ "ok": true, "status": code })).into_response(),
+        Err(err) => (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({ "ok": false, "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn list_adapter_catalog(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if state.verify_admin_session(&headers).await.is_none() {
+        return unauthorized();
+    }
+    Json(serde_json::json!({ "templates": catalog_templates() })).into_response()
+}
+
+pub async fn list_declarative_adapters(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    if state.verify_admin_session(&headers).await.is_none() {
+        return unauthorized();
+    }
+    Json(serde_json::json!({ "adapters": state.engine.list_declarative_specs() })).into_response()
+}
+
+pub async fn save_declarative_adapter(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<SaveAdapterBody>,
+) -> Response {
+    if let Err(code) = state.verify_admin_csrf(&headers).await {
+        return auth_err(code);
+    }
+    let (spec, cfg) = match save_declarative_yaml(&state.config.data_dir, &body.yaml) {
+        Ok(v) => v,
+        Err(err) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": err.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    if let Err(err) = state.store.upsert_declarative_tracker(cfg).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response();
+    }
+    let reloaded = load_declarative_specs(&state.config.data_dir);
+    let count = state.engine.reload_declarative_specs(reloaded);
+    state
+        .engine
+        .push_log(
+            "info",
+            "adapters",
+            format!("Declarative YAML adapter saved & hot-reloaded: {}", spec.slug),
+        )
+        .await;
+    (
+        StatusCode::CREATED,
+        Json(serde_json::json!({ "ok": true, "slug": spec.slug, "loadedCount": count })),
+    )
+        .into_response()
+}
+
+pub async fn delete_declarative_adapter(
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(code) = state.verify_admin_csrf(&headers).await {
+        return auth_err(code);
+    }
+    match delete_declarative_yaml(&state.config.data_dir, &slug) {
+        Ok(true) => {
+            let _ = state.store.remove_tracker_by_slug(&slug).await;
+            let reloaded = load_declarative_specs(&state.config.data_dir);
+            let count = state.engine.reload_declarative_specs(reloaded);
+            state
+                .engine
+                .push_log(
+                    "warn",
+                    "adapters",
+                    format!("Declarative YAML adapter removed: {slug}"),
+                )
+                .await;
+            Json(serde_json::json!({ "ok": true, "loadedCount": count })).into_response()
+        }
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "Declarative adapter not found" })),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn reload_declarative_adapters(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(code) = state.verify_admin_csrf(&headers).await {
+        return auth_err(code);
+    }
+    let specs = load_declarative_specs(&state.config.data_dir);
+    for spec in specs.values() {
+        if let Ok(cfg) = spec.to_tracker_config() {
+            let _ = state.store.upsert_declarative_tracker(cfg).await;
+        }
+    }
+    let count = state.engine.reload_declarative_specs(specs);
+    state
+        .engine
+        .push_log(
+            "info",
+            "adapters",
+            format!("Hot-reloaded declarative YAML adapters ({count})"),
+        )
+        .await;
+    Json(serde_json::json!({ "ok": true, "loadedCount": count })).into_response()
 }

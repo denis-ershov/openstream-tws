@@ -1,16 +1,3 @@
-mod api;
-mod config;
-mod crypto;
-mod encoding;
-mod engine;
-mod history;
-mod models;
-mod parser;
-mod security;
-mod storage;
-mod trackers;
-mod transport;
-
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -20,13 +7,15 @@ use std::time::Duration;
 use tokio::sync::RwLock;
 use tracing_subscriber::EnvFilter;
 
-use crate::api::{build_router, AppState};
-use crate::config::AppConfig;
-use crate::engine::SearchEngine;
-use crate::history::ReleaseHistoryStore;
-use crate::security::LoginRateLimiter;
-use crate::storage::StateStore;
-use crate::trackers::declarative::load_declarative_specs;
+use openstream_tws::api::{build_router, AppState};
+use openstream_tws::config::AppConfig;
+use openstream_tws::engine::SearchEngine;
+use openstream_tws::feed::TrackerFeedEngine;
+use openstream_tws::history::ReleaseHistoryStore;
+use openstream_tws::security::LoginRateLimiter;
+use openstream_tws::storage::StateStore;
+use openstream_tws::trackers::declarative::load_declarative_specs;
+use openstream_tws::webhooks::WebhookDispatcher;
 
 /// Встроенный healthcheck (`openstream-tws --healthcheck`) без зависимости от `curl` в Docker-образе.
 fn run_healthcheck() -> i32 {
@@ -97,16 +86,21 @@ async fn main() -> anyhow::Result<()> {
     )?);
 
     let history = Arc::new(ReleaseHistoryStore::open(&config.data_dir)?);
+    let webhooks = WebhookDispatcher::spawn(Arc::clone(&store));
 
     let engine = Arc::new(SearchEngine::new(
         Arc::clone(&store),
         Arc::clone(&history),
+        Some(Arc::clone(&webhooks)),
         declarative_specs,
         config.cache_ttl_secs,
         config.cache_max_bytes,
         config.search_deadline_ms,
         config.search_max_concurrency,
     ));
+
+    let feed = TrackerFeedEngine::spawn(Arc::clone(&engine), config.feed_interval_secs);
+
     engine
         .push_log(
             "info",
@@ -120,6 +114,8 @@ async fn main() -> anyhow::Result<()> {
         store,
         history,
         engine,
+        feed,
+        webhooks,
         admin_sessions: Arc::new(RwLock::new(HashMap::new())),
         login_limiter: Arc::new(LoginRateLimiter::new()),
     };

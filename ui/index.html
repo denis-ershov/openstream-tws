@@ -59,7 +59,7 @@
           <img src="/favicon.svg?v={{V}}" alt="" class="brand-logo" width="32" height="32" aria-hidden="true" />
           <div class="brand-inline">
             <span class="brand-name">OpenStream TWS</span>
-            <span id="app-version" class="badge muted-badge">v0.3.1</span>
+            <span id="app-version" class="badge muted-badge">v1.0.0</span>
           </div>
         </a>
 
@@ -201,10 +201,28 @@
       <section id="tab-trackers" class="tab-panel">
         <div class="section-head">
           <h2><span data-i18n="trackers.title">Трекеры</span> (<span id="trackers-count">8</span>)</h2>
-          <button id="btn-refresh-trackers" class="btn btn-secondary btn-sm" type="button" data-i18n="trackers.refresh">Обновить статус</button>
+          <div class="inline-form">
+            <button id="btn-reload-adapters" class="btn btn-ghost btn-sm" type="button" data-i18n="adapters.reload">Перезагрузить YAML</button>
+            <button id="btn-refresh-trackers" class="btn btn-secondary btn-sm" type="button" data-i18n="trackers.refresh">Обновить статус</button>
+          </div>
         </div>
         <div id="tracker-health-summary" class="health-summary-grid"></div>
         <div id="trackers-grid" class="trackers-grid"></div>
+
+        <div class="card mt-16">
+          <div class="section-head">
+            <h3 data-i18n="adapters.title">Декларативные YAML-адаптеры (Hot-Reload)</h3>
+            <div id="adapter-catalog-btns" class="inline-form"></div>
+          </div>
+          <p class="muted tiny" data-i18n="adapters.desc">Добавляйте кастомные трекеры (ID ≥ 100) без пересборки сервиса. Зеркала проходят SSRF-валидацию.</p>
+          <form id="adapter-form" class="mt-16">
+            <textarea id="adapter-yaml" rows="8" class="code-input" data-i18n-placeholder="adapters.placeholder" placeholder="Выберите шаблон выше или вставьте YAML-спецификацию адаптера..."></textarea>
+            <div class="filters-footer mt-6">
+              <div id="installed-adapters-list" class="inline-form"></div>
+              <button type="submit" class="btn btn-primary btn-sm" data-i18n="adapters.save">Сохранить и применить</button>
+            </div>
+          </form>
+        </div>
       </section>
 
       <!-- HISTORY & CHANGES TAB -->
@@ -219,7 +237,32 @@
           </div>
         </div>
 
-        <div class="grid-2">
+        <div class="card">
+          <div class="section-head">
+            <div>
+              <h3 data-i18n="feed.title">Автономный Tracker Feed Engine</h3>
+              <p id="feed-status-text" class="muted tiny"></p>
+            </div>
+            <button id="btn-run-feed" class="btn btn-primary btn-sm" type="button" data-i18n="feed.runNow">Опросить сейчас</button>
+          </div>
+        </div>
+
+        <div class="card mt-16">
+          <div class="section-head">
+            <h3 data-i18n="webhooks.title">Webhooks и подписки на события</h3>
+            <span class="muted tiny" data-i18n="webhooks.hint">HMAC-SHA256 подпись (X-TWS-Signature-256) · SSRF-защита</span>
+          </div>
+          <form id="webhook-form" class="webhook-form">
+            <input id="wh-name" type="text" data-i18n-placeholder="webhooks.namePlaceholder" placeholder="Название (напр. AniSync)" required />
+            <input id="wh-url" type="url" placeholder="https://anisync.ru/api/webhooks/tws" required />
+            <input id="wh-filter" type="text" data-i18n-placeholder="webhooks.filterPlaceholder" placeholder="Фильтр названия (опц.)" />
+            <input id="wh-secret" type="password" data-i18n-placeholder="webhooks.secretPlaceholder" placeholder="HMAC-секрет (опц.)" autocomplete="new-password" />
+            <button type="submit" class="btn btn-primary btn-sm" data-i18n="webhooks.create">Добавить</button>
+          </form>
+          <div id="webhooks-list" class="stack mt-16"></div>
+        </div>
+
+        <div class="grid-2 mt-16">
           <div class="card">
             <div class="section-head">
               <h3 data-i18n="history.eventsTitle">События изменений (SQLite WAL)</h3>
@@ -413,7 +456,11 @@
       </label>
       <label class="field">
         <span data-i18n="modal.proxy">Прокси (HTTP/SOCKS5, опционально)</span>
-        <input id="edit-proxy" type="text" placeholder="socks5://user:pass@host:1080" />
+        <input id="edit-proxy" type="text" placeholder="socks5h://user:pass@host:1080" />
+      </label>
+      <label class="field">
+        <span data-i18n="modal.gateway">Внешний транспортный шлюз (опционально)</span>
+        <input id="edit-gateway" type="text" placeholder="http://gateway:8191" />
       </label>
       <label class="checkbox-inline">
         <input id="edit-insecure-tls" type="checkbox" />
@@ -440,14 +487,29 @@
         </label>
       </div>
       <label class="field">
-        <span data-i18n="modal.cookie">Ручной Cookie (напр. bb_session=... для RuTracker)</span>
-        <input id="edit-cookie" type="text" data-i18n-placeholder="modal.cookiePlaceholder" placeholder="Оставьте пустым, чтобы не менять" />
+        <span data-i18n="modal.cookie">Мастер импорта Cookie (Cookie:, Copy as cURL или JSON-массив из браузера)</span>
+        <textarea id="edit-cookie" rows="2" data-i18n-placeholder="modal.cookiePlaceholder" placeholder="Оставьте пустым, чтобы не менять (можно вставить cURL или JSON cookie)"></textarea>
+      </label>
+      <label class="checkbox-inline">
+        <input id="edit-clear-cookie" type="checkbox" />
+        <span data-i18n="modal.clearCookie">Очистить сохранённые cookie и авто-сессию</span>
       </label>
       <div class="modal-footer">
         <button type="button" id="btn-modal-cancel" class="btn btn-secondary" data-i18n="actions.cancel">Отмена</button>
         <button type="submit" class="btn btn-primary" data-i18n="actions.save">Сохранить</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- TRACKER DIAGNOSTIC MODAL -->
+  <dialog id="diagnose-modal" class="modal">
+    <div class="modal-card">
+      <div class="section-head">
+        <h3 id="diag-modal-title" data-i18n="diag.title">Диагностика трекера</h3>
+        <button type="button" id="diag-modal-close" class="btn btn-ghost btn-sm" aria-label="Close">✕</button>
+      </div>
+      <div id="diag-modal-body" class="stack"></div>
+    </div>
   </dialog>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>

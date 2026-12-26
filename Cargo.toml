@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "openstream-tws"
-version = "0.3.1"
+version = "1.0.0"
 edition = "2024"
 description = "OpenStream TWS — Lightweight, API-first Torrent Discovery Engine written in Rust"
 license = "MIT"
@@ -43,6 +43,10 @@ rand = "0.8"
 rust-embed = "8"
 mime_guess = "2"
 quick-xml = "0.37"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
 
 [profile.release]
 opt-level = 3

@@ -7,6 +7,7 @@ use tokio::sync::RwLock;
 use crate::crypto::{generate_token, SecretBox};
 use crate::models::{
     default_api_scopes, ApiKeyPublicView, ApiKeyRecord, PersistedState, TrackerConfig,
+    WebhookPublicView, WebhookRecord,
 };
 
 #[derive(Debug, Clone)]
@@ -45,6 +46,7 @@ impl StateStore {
                 version: 1,
                 trackers: default_trackers(default_timeout_secs),
                 api_keys: Vec::new(),
+                webhooks: Vec::new(),
             }
         };
 
@@ -323,6 +325,138 @@ impl StateStore {
         Ok(removed)
     }
 
+    pub async fn upsert_declarative_tracker(&self, cfg: TrackerConfig) -> anyhow::Result<TrackerConfig> {
+        let mut guard = self.inner.write().await;
+        if let Some(existing) = guard.trackers.iter_mut().find(|t| t.slug == cfg.slug) {
+            existing.name = cfg.name;
+            existing.mirrors = cfg.mirrors;
+            existing.requires_auth = cfg.requires_auth;
+            existing.allow_insecure_tls = cfg.allow_insecure_tls;
+            existing.timeout_secs = cfg.timeout_secs;
+            existing.rate_limit_per_min = cfg.rate_limit_per_min;
+            let updated = existing.clone();
+            Self::write_atomic(&self.path, &guard)?;
+            return Ok(updated);
+        }
+        guard.trackers.push(cfg.clone());
+        guard.trackers.sort_by_key(|t| t.id);
+        Self::write_atomic(&self.path, &guard)?;
+        Ok(cfg)
+    }
+
+    pub async fn remove_tracker_by_slug(&self, slug: &str) -> anyhow::Result<bool> {
+        let mut guard = self.inner.write().await;
+        let before = guard.trackers.len();
+        guard.trackers.retain(|t| !t.slug.eq_ignore_ascii_case(slug));
+        let removed = guard.trackers.len() < before;
+        if removed {
+            Self::write_atomic(&self.path, &guard)?;
+        }
+        Ok(removed)
+    }
+
+    pub async fn webhooks(&self) -> Vec<WebhookRecord> {
+        self.inner.read().await.webhooks.clone()
+    }
+
+    pub async fn get_webhook_by_id(&self, id: &str) -> Option<WebhookRecord> {
+        self.inner
+            .read()
+            .await
+            .webhooks
+            .iter()
+            .find(|w| w.id == id)
+            .cloned()
+    }
+
+    pub async fn list_webhooks_public(&self) -> Vec<WebhookPublicView> {
+        self.inner
+            .read()
+            .await
+            .webhooks
+            .iter()
+            .map(webhook_to_public)
+            .collect()
+    }
+
+    pub async fn create_webhook(
+        &self,
+        name: String,
+        url: String,
+        events: Vec<String>,
+        query_filter: Option<String>,
+        secret: Option<String>,
+    ) -> anyhow::Result<WebhookPublicView> {
+        let secret_enc = match secret.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(s) => Some(self.secret_box.encrypt(s)?),
+            None => None,
+        };
+        let clean_events: Vec<String> = if events.is_empty() {
+            vec![
+                "release.created".to_string(),
+                "release.episodes_added".to_string(),
+                "release.updated".to_string(),
+            ]
+        } else {
+            events
+        };
+        let rec = WebhookRecord {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: if name.trim().is_empty() {
+                "Webhook".to_string()
+            } else {
+                name.trim().chars().take(80).collect()
+            },
+            url,
+            enabled: true,
+            events: clean_events,
+            query_filter: query_filter
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            secret_enc,
+            created_at: Utc::now(),
+            last_delivery_at: None,
+            last_status: None,
+        };
+        let view = webhook_to_public(&rec);
+        let mut guard = self.inner.write().await;
+        guard.webhooks.push(rec);
+        Self::write_atomic(&self.path, &guard)?;
+        Ok(view)
+    }
+
+    pub async fn toggle_webhook(&self, id: &str, enabled: bool) -> anyhow::Result<Option<WebhookPublicView>> {
+        let mut guard = self.inner.write().await;
+        let Some(rec) = guard.webhooks.iter_mut().find(|w| w.id == id) else {
+            return Ok(None);
+        };
+        rec.enabled = enabled;
+        let view = webhook_to_public(rec);
+        Self::write_atomic(&self.path, &guard)?;
+        Ok(Some(view))
+    }
+
+    pub async fn delete_webhook(&self, id: &str) -> anyhow::Result<bool> {
+        let mut guard = self.inner.write().await;
+        let before = guard.webhooks.len();
+        guard.webhooks.retain(|w| w.id != id);
+        let removed = guard.webhooks.len() < before;
+        if removed {
+            Self::write_atomic(&self.path, &guard)?;
+        }
+        Ok(removed)
+    }
+
+    pub async fn record_webhook_delivery(&self, id: &str, status: &str) -> anyhow::Result<()> {
+        let mut guard = self.inner.write().await;
+        if let Some(rec) = guard.webhooks.iter_mut().find(|w| w.id == id) {
+            rec.last_delivery_at = Some(Utc::now());
+            rec.last_status = Some(status.chars().take(120).collect());
+            Self::write_atomic(&self.path, &guard)?;
+        }
+        Ok(())
+    }
+
     fn write_atomic(path: &Path, state: &PersistedState) -> anyhow::Result<()> {
         let tmp = path.with_extension("json.tmp");
         let payload = serde_json::to_string_pretty(state)?;
@@ -361,6 +495,21 @@ fn build_key_index(
     (index, last_used)
 }
 
+fn webhook_to_public(w: &WebhookRecord) -> WebhookPublicView {
+    WebhookPublicView {
+        id: w.id.clone(),
+        name: w.name.clone(),
+        url: w.url.clone(),
+        enabled: w.enabled,
+        events: w.events.clone(),
+        query_filter: w.query_filter.clone(),
+        has_secret: w.secret_enc.is_some(),
+        created_at: w.created_at,
+        last_delivery_at: w.last_delivery_at,
+        last_status: w.last_status.clone(),
+    }
+}
+
 fn make_key_prefix(plain: &str) -> String {
     plain.chars().take(10).collect()
 }
@@ -381,6 +530,8 @@ pub fn default_trackers(default_timeout_secs: u64) -> Vec<TrackerConfig> {
             allow_insecure_tls: false,
             timeout_secs: default_timeout_secs,
             rate_limit_per_min: 30,
+            external_gateway_url: None,
+            external_gateway_token_enc: None,
             username: None,
             password_enc: None,
             cookie_enc: None,
@@ -398,6 +549,8 @@ pub fn default_trackers(default_timeout_secs: u64) -> Vec<TrackerConfig> {
             allow_insecure_tls: false,
             timeout_secs: default_timeout_secs,
             rate_limit_per_min: 25,
+            external_gateway_url: None,
+            external_gateway_token_enc: None,
             username: None,
             password_enc: None,
             cookie_enc: None,
@@ -418,6 +571,8 @@ pub fn default_trackers(default_timeout_secs: u64) -> Vec<TrackerConfig> {
             allow_insecure_tls: false,
             timeout_secs: default_timeout_secs,
             rate_limit_per_min: 25,
+            external_gateway_url: None,
+            external_gateway_token_enc: None,
             username: None,
             password_enc: None,
             cookie_enc: None,
@@ -438,6 +593,8 @@ pub fn default_trackers(default_timeout_secs: u64) -> Vec<TrackerConfig> {
             allow_insecure_tls: false,
             timeout_secs: default_timeout_secs,
             rate_limit_per_min: 20,
+            external_gateway_url: None,
+            external_gateway_token_enc: None,
             username: None,
             password_enc: None,
             cookie_enc: None,
@@ -458,6 +615,8 @@ pub fn default_trackers(default_timeout_secs: u64) -> Vec<TrackerConfig> {
             allow_insecure_tls: false,
             timeout_secs: default_timeout_secs,
             rate_limit_per_min: 20,
+            external_gateway_url: None,
+            external_gateway_token_enc: None,
             username: None,
             password_enc: None,
             cookie_enc: None,
@@ -478,6 +637,8 @@ pub fn default_trackers(default_timeout_secs: u64) -> Vec<TrackerConfig> {
             allow_insecure_tls: false,
             timeout_secs: default_timeout_secs,
             rate_limit_per_min: 20,
+            external_gateway_url: None,
+            external_gateway_token_enc: None,
             username: None,
             password_enc: None,
             cookie_enc: None,
@@ -495,6 +656,8 @@ pub fn default_trackers(default_timeout_secs: u64) -> Vec<TrackerConfig> {
             allow_insecure_tls: false,
             timeout_secs: default_timeout_secs,
             rate_limit_per_min: 20,
+            external_gateway_url: None,
+            external_gateway_token_enc: None,
             username: None,
             password_enc: None,
             cookie_enc: None,
@@ -515,6 +678,8 @@ pub fn default_trackers(default_timeout_secs: u64) -> Vec<TrackerConfig> {
             allow_insecure_tls: true,
             timeout_secs: default_timeout_secs,
             rate_limit_per_min: 12,
+            external_gateway_url: None,
+            external_gateway_token_enc: None,
             username: None,
             password_enc: None,
             cookie_enc: None,

@@ -132,8 +132,13 @@ pub async fn openapi_spec(State(state): State<AppState>, headers: HeaderMap) -> 
                 "get": { "summary": "Prometheus Exposition Format 0.0.4 metrics", "responses": { "200": { "description": "text/plain" } } }
             },
             "/mcp": {
+                "get": {
+                    "summary": "MCP Streamable HTTP discovery metadata",
+                    "security": [],
+                    "responses": { "200": { "description": "Server capabilities metadata" } }
+                },
                 "post": {
-                    "summary": "Model Context Protocol (MCP) JSON-RPC 2.0 Streamable HTTP server for AI agents",
+                    "summary": "Model Context Protocol (MCP) JSON-RPC 2.0 Streamable HTTP server (`tools`, `resources`, `prompts`)",
                     "responses": { "200": { "description": "JSON-RPC 2.0 response" } }
                 }
             }

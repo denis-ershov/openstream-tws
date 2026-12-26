@@ -51,6 +51,7 @@ const I18N = {
     'actions.testing': 'Тест...',
     'actions.relogin': 'Перелогин',
     'actions.resetCooldown': 'Сбросить паузу',
+    'actions.diagnose': 'Диагностика',
     'actions.topic': 'Топик ↗',
     'search.placeholder': 'Например: Harry Potter 2026 или Гарри Поттер 2026',
     'search.imdbPlaceholder': 'IMDb ID (tt...)',
@@ -141,6 +142,32 @@ const I18N = {
     'sys.historyReleases': 'Релизов в SQLite',
     'sys.historyEvents': 'Событий изменений',
     'toast.cooldownReset': 'Пауза трекера «{name}» сброшена',
+    'diag.title': 'Диагностика трекера',
+    'diag.running': 'Диагностика...',
+    'feed.title': 'Автономный Tracker Feed Engine',
+    'feed.runNow': 'Опросить сейчас',
+    'feed.running': 'Опрос...',
+    'feed.statusLine': 'Интервал: {sec}с · Прогонов: {runs} · Последний сбор: {count} раздач ({ok}/{total} трекеров)',
+    'feed.disabled': 'Фоновый планировщик отключён (TWS_FEED_INTERVAL_SECS=0). Можно запускать вручную.',
+    'webhooks.title': 'Webhooks и подписки на события',
+    'webhooks.hint': 'HMAC-SHA256 подпись (X-TWS-Signature-256) · SSRF-защита',
+    'webhooks.namePlaceholder': 'Название (напр. AniSync)',
+    'webhooks.filterPlaceholder': 'Фильтр названия (опц.)',
+    'webhooks.secretPlaceholder': 'HMAC-секрет (опц.)',
+    'webhooks.create': 'Добавить',
+    'webhooks.empty': 'Подписок webhook пока нет.',
+    'webhooks.created': 'Webhook создан',
+    'webhooks.deleted': 'Webhook удалён',
+    'webhooks.testOk': 'Тестовый webhook доставлен (HTTP {code})',
+    'adapters.title': 'Декларативные YAML-адаптеры (Hot-Reload)',
+    'adapters.desc': 'Добавляйте кастомные трекеры (ID ≥ 100) без пересборки сервиса. Зеркала проходят SSRF-валидацию.',
+    'adapters.placeholder': 'Выберите шаблон выше или вставьте YAML-спецификацию адаптера...',
+    'adapters.save': 'Сохранить и применить',
+    'adapters.reload': 'Перезагрузить YAML',
+    'adapters.saved': 'Адаптер «{slug}» сохранён и подключён без перезапуска',
+    'adapters.reloaded': 'YAML-адаптеры перезагружены ({count})',
+    'modal.gateway': 'Внешний транспортный шлюз (опционально)',
+    'modal.clearCookie': 'Очистить сохранённые cookie и авто-сессию',
     'health.ok': 'Работает',
     'health.degraded': 'Ошибки',
     'health.circuit_open': 'Пауза (CB)',
@@ -265,6 +292,7 @@ const I18N = {
     'actions.testing': 'Testing...',
     'actions.relogin': 'Relogin',
     'actions.resetCooldown': 'Reset pause',
+    'actions.diagnose': 'Diagnose',
     'actions.topic': 'Topic ↗',
     'search.placeholder': 'e.g. Harry Potter 2026',
     'search.imdbPlaceholder': 'IMDb ID (tt...)',
@@ -355,6 +383,32 @@ const I18N = {
     'sys.historyReleases': 'Releases in SQLite',
     'sys.historyEvents': 'Change events',
     'toast.cooldownReset': 'Cooldown reset for "{name}"',
+    'diag.title': 'Tracker Diagnostics',
+    'diag.running': 'Diagnosing...',
+    'feed.title': 'Autonomous Tracker Feed Engine',
+    'feed.runNow': 'Poll now',
+    'feed.running': 'Polling...',
+    'feed.statusLine': 'Interval: {sec}s · Runs: {runs} · Last fetch: {count} releases ({ok}/{total} trackers)',
+    'feed.disabled': 'Background scheduler disabled (TWS_FEED_INTERVAL_SECS=0). Manual trigger available.',
+    'webhooks.title': 'Webhooks & Event Subscriptions',
+    'webhooks.hint': 'HMAC-SHA256 signature (X-TWS-Signature-256) · SSRF protected',
+    'webhooks.namePlaceholder': 'Name (e.g. AniSync)',
+    'webhooks.filterPlaceholder': 'Title filter (opt.)',
+    'webhooks.secretPlaceholder': 'HMAC secret (opt.)',
+    'webhooks.create': 'Add',
+    'webhooks.empty': 'No webhooks configured yet.',
+    'webhooks.created': 'Webhook created',
+    'webhooks.deleted': 'Webhook deleted',
+    'webhooks.testOk': 'Test webhook delivered (HTTP {code})',
+    'adapters.title': 'Declarative YAML Adapters (Hot-Reload)',
+    'adapters.desc': 'Add custom trackers (ID >= 100) without rebuilding. Mirrors are SSRF-validated.',
+    'adapters.placeholder': 'Pick a template above or paste a YAML adapter spec...',
+    'adapters.save': 'Save & hot-reload',
+    'adapters.reload': 'Reload YAML',
+    'adapters.saved': 'Adapter "{slug}" saved & hot-reloaded',
+    'adapters.reloaded': 'Declarative YAML adapters reloaded ({count})',
+    'modal.gateway': 'External transport gateway (optional)',
+    'modal.clearCookie': 'Clear saved cookies and auto-session',
     'health.ok': 'Healthy',
     'health.degraded': 'Degraded',
     'health.circuit_open': 'Circuit Open',
@@ -586,6 +640,9 @@ let state = {
   historyEvents: [],
   historyNextCursor: 0,
   recentReleases: [],
+  webhooks: [],
+  catalogTemplates: [],
+  declarativeAdapters: [],
   lastSearch: null,
 };
 
@@ -638,12 +695,15 @@ function showApp() {
 }
 
 async function loadAll() {
-  const [overview, apiKeys, logs, changes, recent] = await Promise.all([
+  const [overview, apiKeys, logs, changes, recent, webhooks, catalog, adapters] = await Promise.all([
     api('/api/admin/overview'),
     api('/api/admin/api-keys'),
     api('/api/admin/logs?limit=120'),
     api('/api/tws/v1/changes?cursor=0&limit=50').catch(() => ({ events: [], nextCursor: 0 })),
     api('/api/tws/v1/recent?limit=30').catch(() => ({ releases: [] })),
+    api('/api/admin/webhooks').catch(() => []),
+    api('/api/admin/adapters/catalog').catch(() => ({ templates: [] })),
+    api('/api/admin/adapters').catch(() => ({ adapters: [] })),
   ]);
   state.overview = overview;
   state.trackers = overview.trackers || [];
@@ -652,16 +712,108 @@ async function loadAll() {
   state.historyEvents = (changes.events || []).slice().reverse();
   state.historyNextCursor = changes.nextCursor ?? 0;
   state.recentReleases = recent.releases || [];
+  state.webhooks = webhooks || [];
+  state.catalogTemplates = catalog.templates || [];
+  state.declarativeAdapters = adapters.adapters || [];
   $('#app-version').textContent = `v${overview.version}`;
   populateTrackerFilter();
   renderSecurityBanner(overview.security);
   renderTrackers();
+  renderAdapters();
   renderHistory();
   renderClients();
   renderSystem(overview, state.logs);
 }
 
+function renderAdapters() {
+  const catEl = $('#adapter-catalog-btns');
+  if (catEl) {
+    catEl.innerHTML = state.catalogTemplates.map((tpl) =>
+      `<button type="button" class="btn btn-ghost btn-sm" data-tpl-id="${esc(tpl.id)}">+ ${esc(tpl.name)}</button>`
+    ).join('');
+    $$('[data-tpl-id]').forEach((b) => {
+      b.onclick = () => {
+        const found = state.catalogTemplates.find((x) => x.id === b.dataset.tplId);
+        if (found) $('#adapter-yaml').value = found.yaml;
+      };
+    });
+  }
+  const instEl = $('#installed-adapters-list');
+  if (instEl) {
+    instEl.innerHTML = state.declarativeAdapters.map((a) => `
+      <span class="badge accent">
+        #${a.id} ${esc(a.slug)}
+        <button type="button" class="btn btn-ghost btn-sm" data-del-adapter="${esc(a.slug)}" aria-label="Delete">✕</button>
+      </span>
+    `).join('');
+    $$('[data-del-adapter]').forEach((b) => {
+      b.onclick = async () => {
+        await api(`/api/admin/adapters/${encodeURIComponent(b.dataset.delAdapter)}`, { method: 'DELETE' });
+        await loadAll();
+      };
+    });
+  }
+}
+
 function renderHistory() {
+  const feedEl = $('#feed-status-text');
+  if (feedEl && state.overview?.feed) {
+    const f = state.overview.feed;
+    feedEl.textContent = f.enabled
+      ? t('feed.statusLine', {
+          sec: f.intervalSecs,
+          runs: f.runsTotal,
+          count: f.lastFetchedReleases,
+          ok: f.lastTrackersOk,
+          total: f.lastTrackersTotal,
+        })
+      : t('feed.disabled');
+  }
+
+  const whEl = $('#webhooks-list');
+  if (whEl) {
+    whEl.innerHTML = state.webhooks.length
+      ? state.webhooks.map((w) => `
+          <div class="release-card">
+            <div class="release-main">
+              <div class="release-title">${esc(w.name)}</div>
+              <div class="release-meta">
+                <code>${esc(w.url)}</code>
+                ${w.queryFilter ? `<span class="badge info">${esc(w.queryFilter)}</span>` : ''}
+                ${w.hasSecret ? '<span class="badge ok">HMAC</span>' : ''}
+                ${w.lastStatus ? `<span class="badge ${w.lastStatus.startsWith('ok:') ? 'ok' : 'err'}">${esc(w.lastStatus)}</span>` : ''}
+              </div>
+            </div>
+            <div class="release-actions">
+              <button class="btn btn-secondary btn-sm" data-test-wh="${esc(w.id)}" type="button">${t('actions.test')}</button>
+              <button class="btn btn-danger btn-sm" data-del-wh="${esc(w.id)}" type="button">${t('actions.delete')}</button>
+            </div>
+          </div>`).join('')
+      : `<div class="empty-state">${esc(t('webhooks.empty'))}</div>`;
+
+    $$('[data-test-wh]').forEach((b) => {
+      b.onclick = async () => {
+        b.disabled = true;
+        try {
+          const res = await api(`/api/admin/webhooks/${encodeURIComponent(b.dataset.testWh)}/test`, { method: 'POST' });
+          toast(t('webhooks.testOk', { code: res.status }));
+          await loadAll();
+        } catch (err) {
+          toast(err.message);
+        } finally {
+          b.disabled = false;
+        }
+      };
+    });
+    $$('[data-del-wh]').forEach((b) => {
+      b.onclick = async () => {
+        await api(`/api/admin/webhooks/${encodeURIComponent(b.dataset.delWh)}`, { method: 'DELETE' });
+        toast(t('webhooks.deleted'));
+        await loadAll();
+      };
+    });
+  }
+
   const curEl = $('#history-cursor-badge');
   if (curEl) curEl.textContent = `cursor: ${state.historyNextCursor}`;
   const cntEl = $('#history-recent-count');
@@ -858,6 +1010,7 @@ function renderTrackers() {
         <div class="tracker-actions">
           <button class="btn btn-secondary" data-edit="${tr.id}" type="button">${t('actions.configure')}</button>
           <button class="btn btn-secondary" data-test="${tr.id}" type="button">${t('actions.test')}</button>
+          <button class="btn btn-ghost" data-diagnose="${tr.id}" type="button">${t('actions.diagnose')}</button>
           ${tr.requires_auth ? `<button class="btn btn-ghost" data-relogin="${tr.id}" type="button">${t('actions.relogin')}</button>` : ''}
           ${showReset ? `<button class="btn btn-ghost" data-reset-tracker="${tr.id}" type="button">${t('actions.resetCooldown')}</button>` : ''}
         </div>
@@ -867,8 +1020,38 @@ function renderTrackers() {
   $$('[data-toggle-tracker]').forEach((cb) => cb.onchange = () => toggleTrackerEnabled(Number(cb.dataset.toggleTracker), cb));
   $$('[data-edit]').forEach((b) => b.onclick = () => openEditModal(Number(b.dataset.edit)));
   $$('[data-test]').forEach((b) => b.onclick = () => testTracker(Number(b.dataset.test), b));
+  $$('[data-diagnose]').forEach((b) => b.onclick = () => diagnoseTracker(Number(b.dataset.diagnose), b));
   $$('[data-relogin]').forEach((b) => b.onclick = () => reloginTracker(Number(b.dataset.relogin), b));
   $$('[data-reset-tracker]').forEach((b) => b.onclick = () => resetTrackerCooldown(Number(b.dataset.resetTracker), b));
+}
+
+async function diagnoseTracker(id, btn) {
+  btn.disabled = true;
+  const orig = btn.textContent;
+  btn.textContent = t('diag.running');
+  try {
+    const rep = await api(`/api/admin/trackers/${id}/diagnose`, { method: 'POST' });
+    $('#diag-modal-title').textContent = `${t('diag.title')} · ${rep.name}`;
+    $('#diag-modal-body').innerHTML = (rep.mirrors || []).map((m) => `
+      <div class="card">
+        <div class="tracker-head">
+          <strong>${esc(m.mirror)}</strong>
+          <span class="badge ${m.accessState === 'available' ? 'ok' : 'warn'}">${esc(m.accessState)}${m.httpStatus ? ` (${m.httpStatus})` : ''}</span>
+        </div>
+        <div class="tracker-meta mt-6">
+          <div>${t('trackers.latency')}: ${m.latencyMs} ${t('sys.ms')}${m.serverHeader ? ` · Server: ${esc(m.serverHeader)}` : ''}${m.cfRay ? ` · CF-Ray: ${esc(m.cfRay)}` : ''}</div>
+          ${m.error ? `<div class="error">${esc(m.error)}</div>` : ''}
+          <div class="tracker-hint">${esc(m.recommendation)}</div>
+        </div>
+      </div>
+    `).join('');
+    $('#diagnose-modal').showModal();
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = orig;
+  }
 }
 
 async function resetTrackerCooldown(id, btn) {
@@ -912,12 +1095,14 @@ function openEditModal(id) {
   $('#edit-enabled').checked = Boolean(tr.enabled);
   $('#edit-mirrors').value = (tr.mirrors || []).join('\n');
   $('#edit-proxy').value = tr.proxy_url || '';
+  if ($('#edit-gateway')) $('#edit-gateway').value = tr.external_gateway_url || '';
   $('#edit-insecure-tls').checked = Boolean(tr.allow_insecure_tls);
   $('#edit-timeout').value = tr.timeout_secs || 12;
   $('#edit-rpm').value = tr.rate_limit_per_min || 25;
   $('#edit-username').value = tr.username || '';
   $('#edit-password').value = '';
   $('#edit-cookie').value = '';
+  if ($('#edit-clear-cookie')) $('#edit-clear-cookie').checked = false;
   $('#tracker-modal').showModal();
 }
 
@@ -1374,13 +1559,18 @@ $('#tracker-form').onsubmit = async (e) => {
     enabled: $('#edit-enabled').checked,
     mirrors,
     proxy_url: $('#edit-proxy').value.trim(),
+    external_gateway_url: $('#edit-gateway')?.value.trim() || '',
     allow_insecure_tls: $('#edit-insecure-tls').checked,
     timeout_secs: Number($('#edit-timeout').value) || 12,
     rate_limit_per_min: Number($('#edit-rpm').value) || 25,
     username: $('#edit-username').value.trim(),
   };
   if ($('#edit-password').value) payload.password = $('#edit-password').value;
-  if ($('#edit-cookie').value.trim()) payload.cookie = $('#edit-cookie').value.trim();
+  if ($('#edit-clear-cookie')?.checked) {
+    payload.clear_cookie = true;
+  } else if ($('#edit-cookie').value.trim()) {
+    payload.cookie = $('#edit-cookie').value.trim();
+  }
 
   try {
     await api(`/api/admin/trackers/${id}`, {
@@ -1397,6 +1587,79 @@ $('#tracker-form').onsubmit = async (e) => {
 
 $('#modal-close').onclick = () => $('#tracker-modal').close();
 $('#btn-modal-cancel').onclick = () => $('#tracker-modal').close();
+if ($('#diag-modal-close')) $('#diag-modal-close').onclick = () => $('#diagnose-modal').close();
+
+if ($('#btn-run-feed')) {
+  $('#btn-run-feed').onclick = async () => {
+    const btn = $('#btn-run-feed');
+    btn.disabled = true;
+    btn.textContent = t('feed.running');
+    try {
+      await api('/api/admin/feed/run', { method: 'POST' });
+      await loadAll();
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = t('feed.runNow');
+    }
+  };
+}
+
+if ($('#webhook-form')) {
+  $('#webhook-form').onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      await api('/api/admin/webhooks', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: $('#wh-name').value.trim(),
+          url: $('#wh-url').value.trim(),
+          query_filter: $('#wh-filter').value.trim() || null,
+          secret: $('#wh-secret').value || null,
+        }),
+      });
+      $('#wh-name').value = '';
+      $('#wh-url').value = '';
+      $('#wh-filter').value = '';
+      $('#wh-secret').value = '';
+      toast(t('webhooks.created'));
+      await loadAll();
+    } catch (err) {
+      toast(err.message);
+    }
+  };
+}
+
+if ($('#adapter-form')) {
+  $('#adapter-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const yaml = $('#adapter-yaml').value.trim();
+    if (!yaml) return;
+    try {
+      const res = await api('/api/admin/adapters', {
+        method: 'POST',
+        body: JSON.stringify({ yaml }),
+      });
+      toast(t('adapters.saved', { slug: res.slug }));
+      await loadAll();
+    } catch (err) {
+      toast(err.message);
+    }
+  };
+}
+
+if ($('#btn-reload-adapters')) {
+  $('#btn-reload-adapters').onclick = async () => {
+    try {
+      const res = await api('/api/admin/adapters/reload', { method: 'POST' });
+      toast(t('adapters.reloaded', { count: res.loadedCount }));
+      await loadAll();
+    } catch (err) {
+      toast(err.message);
+    }
+  };
+}
 
 $('#apikey-form').onsubmit = async (e) => {
   e.preventDefault();

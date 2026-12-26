@@ -17,6 +17,12 @@ pub struct TrackerConfig {
     pub allow_insecure_tls: bool,
     pub timeout_secs: u64,
     pub rate_limit_per_min: u32,
+    /// Опциональный внешний HTTP-шлюз транспорта (например, корпоративный или домашний шлюз).
+    #[serde(default)]
+    pub external_gateway_url: Option<String>,
+    /// Опциональный Bearer/API токен для внешнего транспортного шлюза (зашифрован AES-256-GCM).
+    #[serde(default)]
+    pub external_gateway_token_enc: Option<String>,
     pub username: Option<String>,
     /// Хранится зашифрованным AES-256-GCM (`enc:v1:...`)
     pub password_enc: Option<String>,
@@ -63,6 +69,8 @@ pub struct TrackerPublicView {
     pub allow_insecure_tls: bool,
     pub timeout_secs: u64,
     pub rate_limit_per_min: u32,
+    pub external_gateway_url: Option<String>,
+    pub has_external_gateway_token: bool,
     pub username: Option<String>,
     pub has_password: bool,
     pub has_cookie: bool,
@@ -132,10 +140,47 @@ pub struct ApiKeyPublicView {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WebhookRecord {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub enabled: bool,
+    #[serde(default)]
+    pub events: Vec<String>,
+    #[serde(default)]
+    pub query_filter: Option<String>,
+    /// HMAC-SHA256 секрет для подписи `X-TWS-Signature-256` (хранится зашифрованным `enc:v1:...`)
+    #[serde(default)]
+    pub secret_enc: Option<String>,
+    pub created_at: DateTime<Utc>,
+    #[serde(default)]
+    pub last_delivery_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub last_status: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebhookPublicView {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub enabled: bool,
+    pub events: Vec<String>,
+    pub query_filter: Option<String>,
+    pub has_secret: bool,
+    pub created_at: DateTime<Utc>,
+    pub last_delivery_at: Option<DateTime<Utc>>,
+    pub last_status: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PersistedState {
     pub version: u32,
     pub trackers: Vec<TrackerConfig>,
     pub api_keys: Vec<ApiKeyRecord>,
+    #[serde(default)]
+    pub webhooks: Vec<WebhookRecord>,
 }
 
 #[derive(Debug, Clone)]

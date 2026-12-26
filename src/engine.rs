@@ -1,7 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
@@ -20,7 +20,11 @@ use crate::trackers::declarative::DeclarativeTrackerSpec;
 use crate::trackers::{
     adapter_for_slug, capabilities_for_slug, ensure_allowed_download_host, TrackerAuthContext,
 };
-use crate::transport::{AccessState, ClientPool, TransportError};
+use crate::transport::{
+    diagnose_tracker as run_tracker_diagnosis, AccessState, ClientPool, TrackerDiagnosticReport,
+    TransportError,
+};
+use crate::webhooks::WebhookDispatcher;
 
 /// Событие потокового SSE-поиска (`GET /api/tws/v1/search/stream`).
 #[derive(Debug, Clone)]
@@ -85,7 +89,7 @@ pub struct SearchEngine {
     store: Arc<StateStore>,
     history_tx: mpsc::Sender<Vec<TrackerRelease>>,
     history_dropped_batches: AtomicU64,
-    declarative_specs: HashMap<String, DeclarativeTrackerSpec>,
+    declarative_specs: StdRwLock<HashMap<String, DeclarativeTrackerSpec>>,
     cache: Cache<String, SearchOutcome>,
     cache_hits: AtomicU64,
     cache_misses: AtomicU64,
@@ -100,9 +104,11 @@ pub struct SearchEngine {
 }
 
 impl SearchEngine {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         store: Arc<StateStore>,
         history: Arc<ReleaseHistoryStore>,
+        webhooks: Option<Arc<WebhookDispatcher>>,
         declarative_specs: HashMap<String, DeclarativeTrackerSpec>,
         cache_ttl_secs: u64,
         cache_max_bytes: u64,
@@ -115,15 +121,24 @@ impl SearchEngine {
             .time_to_live(Duration::from_secs(cache_ttl_secs.max(10)))
             .build();
 
-        // Выделенный ограниченный воркер записи в SQLite WAL (backpressure без разрастания spawn_blocking очереди)
+        // Выделенный ограниченный воркер записи в SQLite WAL + уведомление Webhooks
         let (history_tx, mut history_rx) =
             mpsc::channel::<Vec<TrackerRelease>>(HISTORY_QUEUE_CAPACITY);
         std::thread::Builder::new()
             .name("tws-history-writer".to_string())
             .spawn(move || {
                 while let Some(batch) = history_rx.blocking_recv() {
-                    if let Err(err) = history.ingest_releases(&batch) {
-                        tracing::warn!(error = %err, "Failed to ingest releases into SQLite history");
+                    match history.ingest_releases(&batch) {
+                        Ok(events) => {
+                            if !events.is_empty()
+                                && let Some(ref disp) = webhooks
+                            {
+                                disp.notify(events);
+                            }
+                        }
+                        Err(err) => {
+                            tracing::warn!(error = %err, "Failed to ingest releases into SQLite history");
+                        }
                     }
                 }
             })
@@ -133,7 +148,7 @@ impl SearchEngine {
             store,
             history_tx,
             history_dropped_batches: AtomicU64::new(0),
-            declarative_specs,
+            declarative_specs: StdRwLock::new(declarative_specs),
             cache,
             cache_hits: AtomicU64::new(0),
             cache_misses: AtomicU64::new(0),
@@ -149,7 +164,43 @@ impl SearchEngine {
     }
 
     pub fn capabilities_for(&self, slug: &str) -> TrackerCapabilities {
-        capabilities_for_slug(slug, &self.declarative_specs)
+        let guard = self
+            .declarative_specs
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        capabilities_for_slug(slug, &guard)
+    }
+
+    /// Горячая перезагрузка декларативных YAML-адаптеров без перезапуска сервера.
+    pub fn reload_declarative_specs(&self, specs: HashMap<String, DeclarativeTrackerSpec>) -> usize {
+        let count = specs.len();
+        let mut guard = self
+            .declarative_specs
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard = specs;
+        count
+    }
+
+    pub fn list_declarative_specs(&self) -> Vec<DeclarativeTrackerSpec> {
+        let guard = self
+            .declarative_specs
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut list: Vec<_> = guard.values().cloned().collect();
+        list.sort_by_key(|s| s.id);
+        list
+    }
+
+    pub async fn diagnose_tracker(&self, tracker_id: u32) -> anyhow::Result<TrackerDiagnosticReport> {
+        let tracker = self
+            .store
+            .get_tracker_by_id(tracker_id)
+            .await
+            .ok_or_else(|| anyhow::anyhow!("Tracker not found"))?;
+        let client = self.client_pool.search_client(&tracker).await?;
+        let auth = self.build_auth_context(&tracker);
+        Ok(run_tracker_diagnosis(&client, &tracker, &auth).await)
     }
 
     pub fn cache_stats(&self) -> (u64, u64) {
@@ -579,7 +630,14 @@ impl SearchEngine {
                 );
             }
 
-        let Some(adapter) = adapter_for_slug(&tracker.slug, &self.declarative_specs) else {
+        let adapter = {
+            let guard = self
+                .declarative_specs
+                .read()
+                .unwrap_or_else(|e| e.into_inner());
+            adapter_for_slug(&tracker.slug, &guard)
+        };
+        let Some(adapter) = adapter else {
             return (
                 Vec::new(),
                 TrackerSearchDiagnostic {
@@ -764,8 +822,14 @@ impl SearchEngine {
             .get_tracker_by_id(tracker_id)
             .await
             .ok_or_else(|| anyhow::anyhow!("Tracker not found"))?;
-        let adapter = adapter_for_slug(&tracker.slug, &self.declarative_specs)
-            .ok_or_else(|| anyhow::anyhow!("Adapter not found"))?;
+        let adapter = {
+            let guard = self
+                .declarative_specs
+                .read()
+                .unwrap_or_else(|e| e.into_inner());
+            adapter_for_slug(&tracker.slug, &guard)
+        }
+        .ok_or_else(|| anyhow::anyhow!("Adapter not found"))?;
         let client = self.client_pool.search_client(&tracker).await?;
         let auth = self.build_auth_context(&tracker);
 
@@ -807,8 +871,14 @@ impl SearchEngine {
             .ok_or_else(|| anyhow::anyhow!("Tracker {indexer_id} not found"))?;
         ensure_allowed_download_host(target, &tracker.mirrors)?;
 
-        let adapter = adapter_for_slug(&tracker.slug, &self.declarative_specs)
-            .ok_or_else(|| anyhow::anyhow!("Adapter not found"))?;
+        let adapter = {
+            let guard = self
+                .declarative_specs
+                .read()
+                .unwrap_or_else(|e| e.into_inner());
+            adapter_for_slug(&tracker.slug, &guard)
+        }
+        .ok_or_else(|| anyhow::anyhow!("Adapter not found"))?;
         let client = self.client_pool.download_client(&tracker).await?;
         let auth = self.build_auth_context(&tracker);
         let base = tracker
@@ -1005,6 +1075,7 @@ mod tests {
         let engine = Arc::new(SearchEngine::new(
             store,
             history,
+            None,
             HashMap::new(),
             60,
             16 * 1024 * 1024,

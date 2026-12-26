@@ -140,16 +140,16 @@ impl ReleaseHistoryStore {
         })
     }
 
-    /// Фиксирует пачку найденных раздач и генерирует события изменений
+    /// Фиксирует пачку найденных раздач и возвращает сгенерированные события изменений
     /// (`release.created`, `release.updated`, `release.episodes_added`, `release.infohash_changed`).
-    pub fn ingest_releases(&self, releases: &[TrackerRelease]) -> anyhow::Result<usize> {
+    pub fn ingest_releases(&self, releases: &[TrackerRelease]) -> anyhow::Result<Vec<ReleaseEvent>> {
         if releases.is_empty() {
-            return Ok(0);
+            return Ok(Vec::new());
         }
         let now = Utc::now().to_rfc3339();
         let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let tx = conn.transaction()?;
-        let mut emitted = 0usize;
+        let mut emitted = Vec::new();
 
         for rel in releases {
             let release_id = compute_stable_release_id(rel);
@@ -195,7 +195,7 @@ impl ReleaseHistoryStore {
                             now,
                         ],
                     )?;
-                    insert_event(
+                    let ev = insert_event(
                         &tx,
                         "release.created",
                         &release_id,
@@ -203,7 +203,7 @@ impl ReleaseHistoryStore {
                         ep_label.as_deref(),
                         &now,
                     )?;
-                    emitted += 1;
+                    emitted.push(ev);
                 }
                 Some((prev_title, prev_hash, prev_ep, prev_size)) => {
                     let event_type = if prev_hash.is_some()
@@ -240,9 +240,9 @@ impl ReleaseHistoryStore {
                         ],
                     )?;
 
-                    if let Some(ev) = event_type {
-                        insert_event(&tx, ev, &release_id, rel, ep_label.as_deref(), &now)?;
-                        emitted += 1;
+                    if let Some(ev_type) = event_type {
+                        let ev = insert_event(&tx, ev_type, &release_id, rel, ep_label.as_deref(), &now)?;
+                        emitted.push(ev);
                     }
                 }
             }
@@ -397,7 +397,7 @@ fn insert_event(
     rel: &TrackerRelease,
     episodes_label: Option<&str>,
     now: &str,
-) -> rusqlite::Result<()> {
+) -> rusqlite::Result<ReleaseEvent> {
     tx.execute(
         "INSERT INTO release_events
          (event_type, release_id, indexer_id, indexer, title, guid, info_hash, magnet_url, size, seeders, episodes_label, created_at)
@@ -417,7 +417,22 @@ fn insert_event(
             now,
         ],
     )?;
-    Ok(())
+    let cursor = tx.last_insert_rowid();
+    Ok(ReleaseEvent {
+        cursor,
+        event_type: event_type.to_string(),
+        release_id: release_id.to_string(),
+        indexer: rel.indexer.clone(),
+        indexer_id: rel.indexer_id,
+        title: rel.title.clone(),
+        guid: Some(rel.guid.clone()),
+        info_hash: rel.info_hash.clone(),
+        magnet_url: rel.magnet_url.clone(),
+        size: rel.size,
+        seeders: rel.seeders,
+        episodes_label: episodes_label.map(ToOwned::to_owned),
+        created_at: now.to_string(),
+    })
 }
 
 #[cfg(test)]
@@ -449,7 +464,7 @@ mod tests {
         let store = ReleaseHistoryStore::open(&dir).unwrap();
 
         let r1 = sample_rel("Harry Potter S01E01-02 of 08 (2026) WEB-DL 1080p", None);
-        assert_eq!(store.ingest_releases(&[r1]).unwrap(), 1);
+        assert_eq!(store.ingest_releases(&[r1]).unwrap().len(), 1);
 
         let (evs1, cur1) = store.changes_since(0, 50).unwrap();
         assert_eq!(evs1.len(), 1);
@@ -458,7 +473,7 @@ mod tests {
 
         // Новая серия вышла в той же раздаче
         let r2 = sample_rel("Harry Potter S01E01-03 of 08 (2026) WEB-DL 1080p", None);
-        assert_eq!(store.ingest_releases(&[r2]).unwrap(), 1);
+        assert_eq!(store.ingest_releases(&[r2]).unwrap().len(), 1);
 
         let (evs2, cur2) = store.changes_since(cur1, 50).unwrap();
         assert_eq!(evs2.len(), 1);
@@ -468,7 +483,7 @@ mod tests {
 
         // Повтор без изменений не создаёт шумных событий
         let r3 = sample_rel("Harry Potter S01E01-03 of 08 (2026) WEB-DL 1080p", None);
-        assert_eq!(store.ingest_releases(&[r3]).unwrap(), 0);
+        assert_eq!(store.ingest_releases(&[r3]).unwrap().len(), 0);
 
         let recent = store.recent_releases(10).unwrap();
         assert_eq!(recent.len(), 1);

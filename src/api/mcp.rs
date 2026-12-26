@@ -45,16 +45,35 @@ fn extract_bearer_or_api_key(headers: &HeaderMap) -> Option<String> {
         }
     }
     if let Some(auth) = headers.get("authorization").and_then(|v| v.to_str().ok())
-        && let Some(token) = auth.strip_prefix("Bearer ").or_else(|| auth.strip_prefix("bearer ")) {
-            let trimmed = token.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_string());
-            }
+        && let Some(token) = auth
+            .strip_prefix("Bearer ")
+            .or_else(|| auth.strip_prefix("bearer "))
+    {
+        let trimmed = token.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
         }
+    }
     None
 }
 
+/// `GET /mcp` — discovery metadata для Streamable HTTP MCP клиентов.
+pub async fn mcp_info() -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        Json(json!({
+            "name": "openstream-tws",
+            "version": env!("CARGO_PKG_VERSION"),
+            "transport": "streamable-http",
+            "protocolVersions": ["2025-03-26", "2024-11-05"],
+            "endpoint": "/mcp",
+            "auth": "Pass X-Api-Key or Authorization: Bearer <key> on POST /mcp"
+        })),
+    )
+}
+
 /// `POST /mcp` — встроенный Model Context Protocol (MCP) JSON-RPC 2.0 сервер.
+/// Поддерживает `tools`, `resources` и `prompts` для полной совместимости с Claude Desktop, Cursor и Antigravity.
 pub async fn handle_mcp(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -82,22 +101,74 @@ pub async fn handle_mcp(
     }
 
     match req.method.as_str() {
-        "initialize" => rpc_ok(
-            req.id,
-            json!({
-                "protocolVersion": "2025-03-26",
-                "capabilities": {
-                    "tools": { "listChanged": false }
-                },
-                "serverInfo": {
-                    "name": "openstream-tws",
-                    "version": env!("CARGO_PKG_VERSION")
-                }
-            }),
-        ),
+        "initialize" => {
+            let client_ver = req
+                .params
+                .get("protocolVersion")
+                .and_then(Value::as_str)
+                .unwrap_or("2025-03-26");
+            let negotiated = if client_ver == "2024-11-05" {
+                "2024-11-05"
+            } else {
+                "2025-03-26"
+            };
+            rpc_ok(
+                req.id,
+                json!({
+                    "protocolVersion": negotiated,
+                    "capabilities": {
+                        "tools": { "listChanged": false },
+                        "resources": { "subscribe": false, "listChanged": false },
+                        "prompts": { "listChanged": false }
+                    },
+                    "serverInfo": {
+                        "name": "openstream-tws",
+                        "version": env!("CARGO_PKG_VERSION")
+                    }
+                }),
+            )
+        }
         "notifications/initialized" => StatusCode::NO_CONTENT.into_response(),
         "ping" => rpc_ok(req.id, json!({})),
         "tools/list" => rpc_ok(req.id, json!({ "tools": mcp_tools_schema() })),
+        "resources/list" => rpc_ok(req.id, json!({ "resources": mcp_resources_schema() })),
+        "resources/read" => {
+            let uri = req
+                .params
+                .get("uri")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            match read_resource(&state, uri).await {
+                Ok(text) => rpc_ok(
+                    req.id,
+                    json!({
+                        "contents": [{
+                            "uri": uri,
+                            "mimeType": "application/json",
+                            "text": text
+                        }]
+                    }),
+                ),
+                Err(msg) => rpc_err(req.id, -32002, msg),
+            }
+        }
+        "prompts/list" => rpc_ok(req.id, json!({ "prompts": mcp_prompts_schema() })),
+        "prompts/get" => {
+            let name = req
+                .params
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let args = req
+                .params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            match build_prompt(name, &args) {
+                Some(res) => rpc_ok(req.id, res),
+                None => rpc_err(req.id, -32602, format!("Unknown prompt: {name}")),
+            }
+        }
         "tools/call" => {
             let name = req
                 .params
@@ -132,6 +203,101 @@ pub async fn handle_mcp(
             }
         }
         other => rpc_err(req.id, -32601, format!("Method not found: {other}")),
+    }
+}
+
+fn mcp_resources_schema() -> Value {
+    json!([
+        {
+            "uri": "tws://trackers",
+            "name": "Configured Trackers & Health",
+            "description": "Live Adaptive Transport health, AccessState and capabilities of all configured trackers.",
+            "mimeType": "application/json"
+        },
+        {
+            "uri": "tws://recent",
+            "name": "Recent Releases",
+            "description": "Latest 50 releases stored in SQLite WAL history.",
+            "mimeType": "application/json"
+        },
+        {
+            "uri": "tws://feed",
+            "name": "Tracker Feed Engine Status",
+            "description": "Autonomous background polling status and statistics.",
+            "mimeType": "application/json"
+        }
+    ])
+}
+
+async fn read_resource(state: &AppState, uri: &str) -> Result<String, String> {
+    match uri {
+        "tws://trackers" => {
+            let trackers = state.store.trackers().await;
+            let mut list = Vec::with_capacity(trackers.len());
+            for t in trackers {
+                let h = state.engine.health_for(&t).await;
+                let caps = state.engine.capabilities_for(&t.slug);
+                list.push(json!({
+                    "id": t.id,
+                    "slug": t.slug,
+                    "name": t.name,
+                    "enabled": t.enabled,
+                    "status": h.status,
+                    "accessState": h.access_state,
+                    "avgLatencyMs": h.avg_latency_ms,
+                    "capabilities": caps,
+                }));
+            }
+            Ok(serde_json::to_string_pretty(&json!({ "trackers": list })).unwrap_or_default())
+        }
+        "tws://recent" => {
+            let releases = state
+                .history
+                .recent_releases_async(50)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(serde_json::to_string_pretty(&json!({ "releases": releases })).unwrap_or_default())
+        }
+        "tws://feed" => {
+            let st = state.feed.status().await;
+            Ok(serde_json::to_string_pretty(&st).unwrap_or_default())
+        }
+        _ => Err(format!("Resource not found: {uri}")),
+    }
+}
+
+fn mcp_prompts_schema() -> Value {
+    json!([
+        {
+            "name": "find_best_release",
+            "description": "Find the highest-quality Russian dubbed or subbed release for a movie or TV series.",
+            "arguments": [
+                { "name": "title", "description": "Movie or series title", "required": true },
+                { "name": "quality", "description": "Preferred resolution (2160p, 1080p)", "required": false }
+            ]
+        }
+    ])
+}
+
+fn build_prompt(name: &str, args: &Value) -> Option<Value> {
+    match name {
+        "find_best_release" => {
+            let title = args.get("title").and_then(Value::as_str).unwrap_or("Dune");
+            let quality = args.get("quality").and_then(Value::as_str).unwrap_or("2160p,1080p");
+            Some(json!({
+                "description": "Find best release via OpenStream TWS",
+                "messages": [{
+                    "role": "user",
+                    "content": {
+                        "type": "text",
+                        "text": format!(
+                            "Use tws_search with q=\"{title}\", quality=\"{quality}\", dedupe=true and recommend the top 3 releases by seeders, audio studio and HDR profile."
+                        )
+                    }
+                }]
+            }))
+        }
+        _ => None,
     }
 }
 

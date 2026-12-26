@@ -26,9 +26,11 @@ use tower_http::trace::TraceLayer;
 use crate::config::AppConfig;
 use crate::crypto::{constant_time_eq, generate_token};
 use crate::engine::SearchEngine;
+use crate::feed::TrackerFeedEngine;
 use crate::history::ReleaseHistoryStore;
 use crate::security::{security_headers_middleware, LoginRateLimiter};
 use crate::storage::StateStore;
+use crate::webhooks::WebhookDispatcher;
 
 pub const ADMIN_SESSION_COOKIE: &str = "tws_admin_session";
 const SESSION_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -47,6 +49,8 @@ pub struct AppState {
     pub store: Arc<StateStore>,
     pub history: Arc<ReleaseHistoryStore>,
     pub engine: Arc<SearchEngine>,
+    pub feed: Arc<TrackerFeedEngine>,
+    pub webhooks: Arc<WebhookDispatcher>,
     pub admin_sessions: Arc<RwLock<HashMap<String, AdminSession>>>,
     pub login_limiter: Arc<LoginRateLimiter>,
 }
@@ -233,7 +237,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/tws/v1/rss", get(tws::rss_v1))
         .route("/api/tws/v1/openapi.json", get(openapi::openapi_spec))
         // Model Context Protocol (MCP) JSON-RPC 2.0 server for AI agents
-        .route("/mcp", post(mcp::handle_mcp))
+        .route("/mcp", get(mcp::mcp_info).post(mcp::handle_mcp))
         // Torznab XML API (for Sonarr / Radarr / Bazarr / qBittorrent)
         .route("/torznab/all/api", get(torznab::torznab_all))
         .route("/torznab/{indexer_id}/api", get(torznab::torznab_single))
@@ -252,6 +256,30 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/admin/trackers/{id}/test", post(admin::test_tracker))
         .route("/api/admin/trackers/{id}/relogin", post(admin::relogin_tracker))
         .route("/api/admin/trackers/{id}/reset", post(admin::reset_tracker))
+        .route("/api/admin/trackers/{id}/diagnose", post(admin::diagnose_tracker))
+        .route("/api/admin/feed/run", post(admin::run_feed_now))
+        .route(
+            "/api/admin/webhooks",
+            get(admin::list_webhooks).post(admin::create_webhook),
+        )
+        .route(
+            "/api/admin/webhooks/{id}",
+            patch(admin::toggle_webhook).delete(admin::delete_webhook),
+        )
+        .route("/api/admin/webhooks/{id}/test", post(admin::test_webhook))
+        .route("/api/admin/adapters/catalog", get(admin::list_adapter_catalog))
+        .route(
+            "/api/admin/adapters",
+            get(admin::list_declarative_adapters).post(admin::save_declarative_adapter),
+        )
+        .route(
+            "/api/admin/adapters/{slug}",
+            delete(admin::delete_declarative_adapter),
+        )
+        .route(
+            "/api/admin/adapters/reload",
+            post(admin::reload_declarative_adapters),
+        )
         .route("/api/admin/search", get(admin::debug_search))
         .route(
             "/api/admin/api-keys",

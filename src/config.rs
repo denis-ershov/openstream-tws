@@ -20,6 +20,8 @@ pub struct AppConfig {
     pub default_timeout_secs: u64,
     pub search_deadline_ms: u64,
     pub search_max_concurrency: usize,
+    /// Интервал автономного опроса Tracker Feed Engine в секундах (`0` = выключен, по умолчанию `900` = 15 мин).
+    pub feed_interval_secs: u64,
     pub cookie_secure: bool,
     pub trust_proxy: bool,
     pub trusted_proxies: Vec<IpNet>,
@@ -85,6 +87,9 @@ impl AppConfig {
             .and_then(|v| v.parse::<usize>().ok())
             .unwrap_or(8)
             .clamp(1, 32);
+        let feed_interval_secs = env_non_empty("TWS_FEED_INTERVAL_SECS")
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(900);
         let cookie_secure = env_non_empty("TWS_COOKIE_SECURE")
             .map(|v| is_truthy(&v))
             .unwrap_or_else(|| {
@@ -142,6 +147,7 @@ impl AppConfig {
             default_timeout_secs,
             search_deadline_ms,
             search_max_concurrency,
+            feed_interval_secs,
             cookie_secure,
             trust_proxy,
             trusted_proxies,
@@ -236,6 +242,7 @@ mod tests {
             default_timeout_secs: 12,
             search_deadline_ms: 15_000,
             search_max_concurrency: 8,
+            feed_interval_secs: 0,
             cookie_secure: false,
             trust_proxy: false,
             trusted_proxies: Vec::new(),

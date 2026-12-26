@@ -535,6 +535,24 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   gap: 6px;
 }
 
+.code-input {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  resize: vertical;
+}
+.webhook-form {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+@media (min-width: 860px) {
+  .webhook-form {
+    grid-template-columns: 1fr 1.6fr 1fr 1fr auto;
+    align-items: center;
+  }
+}
+
 .logs-list {
   display: flex;
   flex-direction: column;
