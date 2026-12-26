@@ -31,6 +31,7 @@ pub async fn prometheus_metrics(
     let cache_entries = state.engine.cache_entry_count();
     let (cache_hits, cache_misses) = state.engine.cache_stats();
     let history = state.history.stats_async().await;
+    let outbox = state.history.webhook_outbox_stats_async().await;
     let history_dropped = state.engine.history_dropped_batches();
     let feed = state.feed.status().await;
     let trackers = state.store.trackers().await;
@@ -82,6 +83,18 @@ pub async fn prometheus_metrics(
     out.push_str("# HELP tws_feed_last_fetched_releases Releases fetched during the last feed run.\n");
     out.push_str("# TYPE tws_feed_last_fetched_releases gauge\n");
     out.push_str(&format!("tws_feed_last_fetched_releases {}\n", feed.last_fetched_releases));
+
+    out.push_str("# HELP tws_webhook_outbox_pending Pending webhook deliveries in SQLite outbox.\n");
+    out.push_str("# TYPE tws_webhook_outbox_pending gauge\n");
+    out.push_str(&format!("tws_webhook_outbox_pending {}\n", outbox.pending));
+
+    out.push_str("# HELP tws_webhook_outbox_delivered_total Delivered webhook jobs in SQLite outbox.\n");
+    out.push_str("# TYPE tws_webhook_outbox_delivered_total counter\n");
+    out.push_str(&format!("tws_webhook_outbox_delivered_total {}\n", outbox.delivered));
+
+    out.push_str("# HELP tws_webhook_outbox_dead_letter Dead-letter webhook deliveries awaiting manual retry.\n");
+    out.push_str("# TYPE tws_webhook_outbox_dead_letter gauge\n");
+    out.push_str(&format!("tws_webhook_outbox_dead_letter {}\n", outbox.dead_letter));
 
     if let Some(rss) = read_process_rss_bytes() {
         out.push_str("# HELP tws_process_resident_memory_bytes Resident memory size in bytes.\n");

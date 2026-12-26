@@ -1,5 +1,26 @@
 # Changelog
 
+## 2026-12-26 · v1.1.0 · Core Reliability & Reliable Monitoring (External Gateway, Listing/Content IDs, Feed `fetch_latest()`, SQLite Webhook Outbox, Cache & Diagnostics Fixes)
+
+- Изменённые и добавленные файлы: `Cargo.toml`, `src/security.rs`, `src/models.rs`, `src/storage.rs`, `src/transport/gateway.rs`, `src/transport/client.rs`, `src/transport/diagnose.rs`, `src/transport/mod.rs`, `src/trackers/mod.rs`, `src/trackers/*.rs`, `src/history.rs`, `src/webhooks.rs`, `src/engine.rs`, `src/feed.rs`, `src/main.rs`, `src/api/mod.rs`, `src/api/admin.rs`, `src/api/tws.rs`, `src/api/metrics.rs`, `ui/index.html`, `ui/app.js`, `tests/integration_api.rs`, `README.md`, `docs/ARCHITECTURE.md`, `docs/API_ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/CHANGELOG.md`.
+- **P0 · Реальный External Gateway (`src/transport/gateway.rs`, `src/trackers/mod.rs`, `src/security.rs`):**
+  - Добавлен единый адаптивный слой `transport_get_html` / `transport_post_form_html`, используемый всеми 8 встроенными и декларативными адаптерами, с валидацией `validate_gateway_url` (разрешены Docker sidecar-шлюзы, заблокированы cloud metadata / link-local).
+  - При `HTTP 403` / anti-bot challenge / CAPTCHA / сетевой ошибке на прямом запросе и наличии `external_gateway_url` запрос автоматически маршрутизируется через настроенный внешний шлюз (`POST` JSON-контракт `request.get` / `request.post`, `Authorization: Bearer` + `X-Gateway-Token`), а полученные `solution.cookies` автоматически сохраняются в `session_cookie_enc`.
+  - В `auth_headers()` добавлены стандартные браузерные заголовки `Accept` и `Accept-Language` для снижения ложных 403.
+- **P0 · Разделение идентификаторов раздач (`src/history.rs`, `src/api/tws.rs`):**
+  - Разделены `listing_id` (`tws:<16-hex>` от `indexer_id` + нормализованного пути `guid`, устойчивого к смене зеркала), `content_id` (`btih:<40-hex>` для дедупликации содержимого), `revision` и `episodes_max`.
+  - Обновление торрента в той же теме с новым `info_hash` и новой серией теперь корректно генерирует `release.episodes_added` и `release.infohash_changed` (с `previousInfoHash`), а уменьшение диапазона серий даёт `release.updated`, а не ложный `release.episodes_added`. Идемпотентная миграция `history.db` обновляет существующие БД без потери данных.
+- **P1 · Автономный Feed Engine через `fetch_latest()` (`src/feed.rs`, `src/engine.rs`, `src/trackers/*.rs`):**
+  - Отделён от общего поиска: добавлен `TrackerAdapter::fetch_latest()` (хронологический порядок, например `o=1` на RuTracker, `/` на RuTor и seleZen, `/today/` на torrent.by, опциональный `latest_path` в YAML), без сортировки по сидерам и обрезки общим лимитом.
+  - Добавлены per-tracker интервалы `feed_interval_secs`, персистентная таблица `feed_checkpoints` в SQLite и корректное заполнение `FeedEngineStatus.last_error`.
+- **P1 · SQLite Transactional Outbox для Webhooks (`src/history.rs`, `src/webhooks.rs`, `src/api/admin.rs`, `src/api/metrics.rs`):**
+  - Доставки вебхуков сохраняются в таблице `webhook_deliveries` **в той же транзакции SQLite**, что и `release_events` (переживают рестарт контейнера и всплески нагрузки без потерь).
+  - Реализована параллельная доставка (`Semaphore(8)`), экспоненциальный backoff (`5s → 20s → 60s → 300s → 900s`), `dead_letter`, автоматический retention (14д/30д), эндпоинты `GET /api/admin/webhooks/deliveries` и `POST /api/admin/webhooks/deliveries/{id}/retry`, метрики `tws_webhook_outbox_*` и отображение в Admin UI.
+- **P1 · Ключ кэша и инвалидация (`src/engine.rs`, `src/api/admin.rs`):**
+  - В `build_cache_key` добавлены `categories`; кэш хранит необрезанную выдачу, а `limit` применяется после чтения из кэша; настройки трекеров, перелогин и операции с YAML-адаптерами автоматически вызывают `engine.invalidate_cache()`.
+- **P2 · Диагностика без потери HTML > 64 КБ (`src/transport/client.rs`, `src/transport/diagnose.rs`):**
+  - Внедрён `read_body_prefix(resp, 256 * 1024)` (корректно читает префикс без `unwrap_or_default()`), добавлена проверка реального поискового эндпоинта трекера (`searchProbeUrl`, `searchAccessState`) и живой тест настроенного External Gateway (`gatewayTested`, `gatewayAccessState`).
+
 ## 2026-12-26 · v1.0.0 · Stable Release (Tracker Diagnostics, Cookie Wizard, Autonomous Feed Engine, HMAC Webhooks, YAML Hot-Reload Catalog, Full MCP & Integration Tests)
 
 - Изменённые и добавленные файлы: `Cargo.toml`, `crates/openstream-release-parser/Cargo.toml`, `src/lib.rs`, `src/main.rs`, `src/feed.rs`, `src/webhooks.rs`, `src/transport/diagnose.rs`, `src/transport/mod.rs`, `src/trackers/declarative.rs`, `src/engine.rs`, `src/history.rs`, `src/models.rs`, `src/config.rs`, `src/storage.rs`, `src/api/mod.rs`, `src/api/admin.rs`, `src/api/mcp.rs`, `src/api/metrics.rs`, `src/api/openapi.rs`, `ui/index.html`, `ui/app.css`, `ui/app.js`, `tests/integration_api.rs`, `.env.example`, `docker-compose.yml`, `README.md`, `docs/ARCHITECTURE.md`, `docs/API_ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/CHANGELOG.md`.

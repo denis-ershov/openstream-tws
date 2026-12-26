@@ -11,8 +11,8 @@ use crate::api::tws::{filter_and_enrich, resolve_tracker_ids, TwsFilterParams, T
 use crate::api::{AppState, ADMIN_SESSION_COOKIE};
 use crate::models::{SearchRequest, TrackerConfig, TrackerPublicView};
 use crate::security::{
-    constant_time_secret_eq, evaluate_security_posture, extract_client_ip, validate_mirror_url,
-    validate_proxy_url,
+    constant_time_secret_eq, evaluate_security_posture, extract_client_ip, validate_gateway_url,
+    validate_mirror_url, validate_proxy_url,
 };
 use crate::trackers::declarative::{
     catalog_templates, delete_declarative_yaml, load_declarative_specs, save_declarative_yaml,
@@ -33,6 +33,8 @@ pub struct UpdateTrackerBody {
     pub allow_insecure_tls: Option<bool>,
     pub timeout_secs: Option<u64>,
     pub rate_limit_per_min: Option<u32>,
+    pub feed_interval_secs: Option<u64>,
+    pub clear_feed_interval: Option<bool>,
     pub external_gateway_url: Option<String>,
     pub external_gateway_token: Option<String>,
     pub clear_external_gateway_token: Option<bool>,
@@ -105,6 +107,7 @@ async fn to_public_view(state: &AppState, t: TrackerConfig) -> TrackerPublicView
         allow_insecure_tls: t.allow_insecure_tls,
         timeout_secs: t.timeout_secs,
         rate_limit_per_min: t.rate_limit_per_min,
+        feed_interval_secs: t.feed_interval_secs,
         external_gateway_url: t.external_gateway_url,
         has_external_gateway_token: t.external_gateway_token_enc.is_some(),
         username: t.username,
@@ -288,6 +291,7 @@ pub async fn overview(State(state): State<AppState>, headers: HeaderMap) -> Resp
     let history = state.history.stats_async().await;
     let feed = state.feed.status().await;
     let webhooks = state.store.list_webhooks_public().await;
+    let webhook_outbox = state.history.webhook_outbox_stats_async().await;
 
     Json(serde_json::json!({
         "app": "OpenStream TWS",
@@ -301,6 +305,7 @@ pub async fn overview(State(state): State<AppState>, headers: HeaderMap) -> Resp
         "history": history,
         "feed": feed,
         "webhooksCount": webhooks.len(),
+        "webhookOutbox": webhook_outbox,
         "trackers": views,
         "apiKeysCount": api_keys.len(),
         "defaultApiKeyMask": state.store.first_api_key_prefix().await,
@@ -380,7 +385,7 @@ pub async fn update_tracker(
         if trimmed.is_empty() {
             Some(None)
         } else {
-            match validate_proxy_url(trimmed) {
+            match validate_gateway_url(trimmed) {
                 Ok(clean) => Some(Some(clean)),
                 Err(err) => {
                     return (
@@ -426,6 +431,15 @@ pub async fn update_tracker(
             if let Some(rpm) = body.rate_limit_per_min {
                 t.rate_limit_per_min = rpm.clamp(5, 300);
             }
+            if body.clear_feed_interval == Some(true) {
+                t.feed_interval_secs = None;
+            } else if let Some(fi) = body.feed_interval_secs {
+                t.feed_interval_secs = if fi == 0 {
+                    None
+                } else {
+                    Some(fi.clamp(60, 86_400))
+                };
+            }
             if let Some(user) = body.username {
                 let trimmed = user.trim();
                 t.username = if trimmed.is_empty() {
@@ -457,9 +471,10 @@ pub async fn update_tracker(
         Ok(Some(tracker)) => {
             state.engine.evict_client(id).await;
             state.engine.reset_circuit(id).await;
+            state.engine.invalidate_cache().await;
             state
                 .engine
-                .push_log("info", &tracker.slug, "Tracker settings updated")
+                .push_log("info", &tracker.slug, "Tracker settings updated (search cache invalidated)")
                 .await;
             Json(to_public_view(&state, tracker).await).into_response()
         }
@@ -516,7 +531,10 @@ pub async fn relogin_tracker(
         return auth_err(code);
     }
     match state.engine.relogin_tracker(id).await {
-        Ok(mirror) => Json(serde_json::json!({ "ok": true, "mirror": mirror })).into_response(),
+        Ok(mirror) => {
+            state.engine.invalidate_cache().await;
+            Json(serde_json::json!({ "ok": true, "mirror": mirror })).into_response()
+        }
         Err(err) => (
             StatusCode::BAD_GATEWAY,
             Json(serde_json::json!({ "ok": false, "error": err.to_string() })),
@@ -860,6 +878,53 @@ pub async fn test_webhook(
     }
 }
 
+/// `GET /api/admin/webhooks/deliveries` — очередь SQLite Transactional Outbox и dead-letter.
+pub async fn list_webhook_deliveries(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if state.verify_admin_session(&headers).await.is_none() {
+        return unauthorized();
+    }
+    let stats = state.history.webhook_outbox_stats_async().await;
+    match state.history.list_webhook_deliveries_async(50).await {
+        Ok(deliveries) => Json(serde_json::json!({
+            "stats": stats,
+            "deliveries": deliveries,
+        }))
+        .into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+/// `POST /api/admin/webhooks/deliveries/{id}/retry` — ручной повтор доставки из dead_letter / очереди.
+pub async fn retry_webhook_delivery(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(code) = state.verify_admin_csrf(&headers).await {
+        return auth_err(code);
+    }
+    match state.history.retry_webhook_delivery_async(id).await {
+        Ok(true) => {
+            state.webhooks.wake();
+            Json(serde_json::json!({ "ok": true, "id": id })).into_response()
+        }
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "Webhook delivery not found" })),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 pub async fn list_adapter_catalog(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if state.verify_admin_session(&headers).await.is_none() {
         return unauthorized();
@@ -904,6 +969,7 @@ pub async fn save_declarative_adapter(
     }
     let reloaded = load_declarative_specs(&state.config.data_dir);
     let count = state.engine.reload_declarative_specs(reloaded);
+    state.engine.invalidate_cache().await;
     state
         .engine
         .push_log(
@@ -932,6 +998,7 @@ pub async fn delete_declarative_adapter(
             let _ = state.store.remove_tracker_by_slug(&slug).await;
             let reloaded = load_declarative_specs(&state.config.data_dir);
             let count = state.engine.reload_declarative_specs(reloaded);
+            state.engine.invalidate_cache().await;
             state
                 .engine
                 .push_log(
@@ -969,6 +1036,7 @@ pub async fn reload_declarative_adapters(
         }
     }
     let count = state.engine.reload_declarative_specs(specs);
+    state.engine.invalidate_cache().await;
     state
         .engine
         .push_log(

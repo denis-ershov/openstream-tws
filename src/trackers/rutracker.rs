@@ -5,8 +5,8 @@ use scraper::{Html, Selector};
 use crate::encoding::{decode_html, encode_form_body, TrackerEncoding};
 use crate::models::{SearchRequest, TrackerConfig, TrackerRelease};
 use crate::trackers::{
-    auth_headers, extract_set_cookies, fetch_html_checked, infer_video_categories,
-    parse_size_bytes, parse_u32, resolve_url, BoxFuture, TrackerAdapter, TrackerAuthContext,
+    extract_set_cookies, infer_video_categories, parse_size_bytes, parse_u32, resolve_url,
+    transport_post_form_html, BoxFuture, TrackerAdapter, TrackerAuthContext,
 };
 use crate::transport::{read_body_limited, AccessState, TransportError, MAX_HTML_BYTES};
 
@@ -89,24 +89,45 @@ impl TrackerAdapter for RuTrackerAdapter {
         Box::pin(async move {
             let base = base_url.trim_end_matches('/');
             let url = format!("{base}/forum/tracker.php");
-            let body = encode_form_body(
+            let html_text = transport_post_form_html(
+                client,
+                &url,
                 &[("nm", req.query.trim()), ("o", "10"), ("s", "2")],
+                cfg,
+                auth,
                 TrackerEncoding::Windows1251,
-            );
-            let mut headers = auth_headers(auth);
-            headers.insert(
-                CONTENT_TYPE,
-                "application/x-www-form-urlencoded".parse().unwrap(),
-            );
-            let resp = client
-                .post(&url)
-                .headers(headers)
-                .body(body)
-                .send()
-                .await
-                .map_err(|e| TransportError::from_reqwest(&e))?;
-            let html_text = fetch_html_checked(resp, cfg, TrackerEncoding::Windows1251).await?;
+            )
+            .await?;
             Ok(parse_rutracker_html(&html_text, base, cfg))
+        })
+    }
+
+    fn fetch_latest<'a>(
+        &'a self,
+        client: &'a Client,
+        base_url: &'a str,
+        cfg: &'a TrackerConfig,
+        auth: &'a TrackerAuthContext,
+        limit: usize,
+    ) -> BoxFuture<'a, anyhow::Result<Vec<TrackerRelease>>> {
+        Box::pin(async move {
+            let base = base_url.trim_end_matches('/');
+            let url = format!("{base}/forum/tracker.php");
+            // o=1 — сортировка по дате регистрации (свежие раздачи первыми), s=2 — DESC
+            let html_text = transport_post_form_html(
+                client,
+                &url,
+                &[("nm", ""), ("o", "1"), ("s", "2")],
+                cfg,
+                auth,
+                TrackerEncoding::Windows1251,
+            )
+            .await?;
+            let mut items = parse_rutracker_html(&html_text, base, cfg);
+            if limit > 0 && items.len() > limit {
+                items.truncate(limit);
+            }
+            Ok(items)
         })
     }
 }

@@ -267,6 +267,14 @@ pub fn build_router(state: AppState) -> Router {
             patch(admin::toggle_webhook).delete(admin::delete_webhook),
         )
         .route("/api/admin/webhooks/{id}/test", post(admin::test_webhook))
+        .route(
+            "/api/admin/webhooks/deliveries",
+            get(admin::list_webhook_deliveries),
+        )
+        .route(
+            "/api/admin/webhooks/deliveries/{id}/retry",
+            post(admin::retry_webhook_delivery),
+        )
         .route("/api/admin/adapters/catalog", get(admin::list_adapter_catalog))
         .route(
             "/api/admin/adapters",

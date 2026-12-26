@@ -11,31 +11,84 @@ pub mod torrentby;
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
 
-use reqwest::header::{HeaderMap, HeaderValue, COOKIE, LOCATION, SET_COOKIE, USER_AGENT};
+use reqwest::header::{
+    HeaderMap, HeaderValue, ACCEPT, ACCEPT_LANGUAGE, CONTENT_TYPE, COOKIE, LOCATION, SET_COOKIE,
+    USER_AGENT,
+};
 use reqwest::{Client, Response};
 
-use crate::encoding::{decode_html, TrackerEncoding};
+use crate::encoding::{decode_html, encode_form_body, TrackerEncoding};
 use crate::models::{
     DownloadArtifact, SearchRequest, TrackerCapabilities, TrackerConfig, TrackerRelease,
 };
-use crate::trackers::declarative::{DeclarativeAdapter, DeclarativeTrackerSpec};
 use crate::security::is_forbidden_host;
+use crate::trackers::declarative::{DeclarativeAdapter, DeclarativeTrackerSpec};
 use crate::transport::{
-    classify_html_body, classify_http_response, read_body_limited, validate_bencode_torrent,
-    AccessState, TransportError, MAX_HTML_BYTES, MAX_TORRENT_BYTES,
+    classify_html_body, classify_http_response, read_body_limited, read_body_prefix,
+    send_via_gateway, validate_bencode_torrent, AccessState, GatewayMethod, TransportError,
+    MAX_HTML_BYTES, MAX_TORRENT_BYTES,
 };
 
 pub const DEFAULT_UA: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
-const ERROR_SNIPPET_MAX_BYTES: usize = 32 * 1024;
+const ERROR_SNIPPET_MAX_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct TrackerAuthContext {
     pub username: Option<String>,
     pub password: Option<String>,
     pub cookie: Option<String>,
+    pub gateway_url: Option<String>,
+    pub gateway_token: Option<String>,
+    refreshed_cookie: Arc<StdMutex<Option<String>>>,
+    used_gateway: Arc<AtomicBool>,
+}
+
+impl TrackerAuthContext {
+    pub fn new(
+        username: Option<String>,
+        password: Option<String>,
+        cookie: Option<String>,
+        gateway_url: Option<String>,
+        gateway_token: Option<String>,
+    ) -> Self {
+        Self {
+            username,
+            password,
+            cookie,
+            gateway_url: gateway_url.filter(|s| !s.trim().is_empty()),
+            gateway_token: gateway_token.filter(|s| !s.trim().is_empty()),
+            refreshed_cookie: Arc::new(StdMutex::new(None)),
+            used_gateway: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    pub fn record_refreshed_cookie(&self, cookie: String) {
+        if !cookie.trim().is_empty()
+            && let Ok(mut guard) = self.refreshed_cookie.lock()
+        {
+            *guard = Some(cookie);
+        }
+    }
+
+    pub fn take_refreshed_cookie(&self) -> Option<String> {
+        self.refreshed_cookie
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take())
+    }
+
+    pub fn mark_used_gateway(&self) {
+        self.used_gateway.store(true, Ordering::Relaxed);
+    }
+
+    pub fn used_gateway(&self) -> bool {
+        self.used_gateway.load(Ordering::Relaxed)
+    }
 }
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -62,6 +115,35 @@ pub trait TrackerAdapter: Send + Sync {
         auth: &'a TrackerAuthContext,
         req: &'a SearchRequest,
     ) -> BoxFuture<'a, anyhow::Result<Vec<TrackerRelease>>>;
+
+    /// Получение ленты свежих раздач для автономного Feed Engine (в хронологическом порядке,
+    /// без сортировки по сидерам и без зависимости от поведения пустого поискового запроса).
+    fn fetch_latest<'a>(
+        &'a self,
+        client: &'a Client,
+        base_url: &'a str,
+        cfg: &'a TrackerConfig,
+        auth: &'a TrackerAuthContext,
+        limit: usize,
+    ) -> BoxFuture<'a, anyhow::Result<Vec<TrackerRelease>>> {
+        Box::pin(async move {
+            let req = SearchRequest {
+                query: String::new(),
+                imdb_id: None,
+                categories: Vec::new(),
+                indexer_ids: Some(vec![cfg.id]),
+                include_disabled: true,
+                ignore_cooldown: false,
+                limit,
+                bypass_cache: true,
+            };
+            let mut items = self.search(client, base_url, cfg, auth, &req).await?;
+            if limit > 0 && items.len() > limit {
+                items.truncate(limit);
+            }
+            Ok(items)
+        })
+    }
 
     fn download<'a>(
         &'a self,
@@ -143,8 +225,9 @@ pub async fn fetch_html_checked(
     let headers = resp.headers().clone();
 
     if !status.is_success() {
-        let snippet_bytes = read_body_limited(resp, ERROR_SNIPPET_MAX_BYTES)
+        let snippet_bytes = read_body_prefix(resp, ERROR_SNIPPET_MAX_BYTES)
             .await
+            .map(|(b, _)| b)
             .unwrap_or_default();
         let snippet = decode_html(&snippet_bytes, encoding);
         return Err(classify_http_response(&cfg.name, status, &headers, &snippet).into());
@@ -160,13 +243,139 @@ pub async fn fetch_html_checked(
     Ok(html_text)
 }
 
+fn should_fallback_to_gateway(err: &anyhow::Error) -> bool {
+    let te = TransportError::from_anyhow(err);
+    matches!(
+        te.state,
+        AccessState::AccessDenied
+            | AccessState::ChallengeRequired
+            | AccessState::CaptchaRequired
+            | AccessState::NetworkError
+    )
+}
+
+fn validate_gateway_html(
+    gw: crate::transport::GatewayHttpResponse,
+    cfg: &TrackerConfig,
+    auth: &TrackerAuthContext,
+) -> anyhow::Result<String> {
+    if !gw.status.is_success() {
+        return Err(classify_http_response(&cfg.name, gw.status, &gw.headers, &gw.body).into());
+    }
+    if let Some(err) = classify_html_body(&cfg.slug, &cfg.name, &gw.body, cfg.requires_auth) {
+        return Err(err.into());
+    }
+    auth.mark_used_gateway();
+    if let Some(fresh_cookie) = gw.cookies {
+        auth.record_refreshed_cookie(fresh_cookie);
+    }
+    Ok(gw.body)
+}
+
+/// Адаптивный HTTP GET с автоматической маршрутизацией через настроенный External Gateway
+/// при получении 403 / anti-bot challenge / CAPTCHA / сетевой ошибки.
+pub async fn transport_get_html(
+    client: &Client,
+    url: &str,
+    cfg: &TrackerConfig,
+    auth: &TrackerAuthContext,
+    encoding: TrackerEncoding,
+) -> anyhow::Result<String> {
+    let direct_res = match client.get(url).headers(auth_headers(auth)).send().await {
+        Ok(resp) => fetch_html_checked(resp, cfg, encoding).await,
+        Err(e) => Err(TransportError::from_reqwest(&e).into()),
+    };
+
+    match direct_res {
+        Ok(html) => Ok(html),
+        Err(err) => {
+            if let Some(ref gw_url) = auth.gateway_url
+                && should_fallback_to_gateway(&err)
+            {
+                let gw_resp = send_via_gateway(
+                    gw_url,
+                    auth.gateway_token.as_deref(),
+                    GatewayMethod::Get,
+                    url,
+                    auth.cookie.as_deref(),
+                    cfg.timeout_secs,
+                )
+                .await?;
+                return validate_gateway_html(gw_resp, cfg, auth);
+            }
+            Err(err)
+        }
+    }
+}
+
+/// Адаптивный HTTP POST (application/x-www-form-urlencoded) с автоматической маршрутизацией
+/// через настроенный External Gateway при 403 / challenge / CAPTCHA / сетевой ошибке.
+pub async fn transport_post_form_html(
+    client: &Client,
+    url: &str,
+    form_pairs: &[(&str, &str)],
+    cfg: &TrackerConfig,
+    auth: &TrackerAuthContext,
+    encoding: TrackerEncoding,
+) -> anyhow::Result<String> {
+    let body = encode_form_body(form_pairs, encoding);
+    let mut headers = auth_headers(auth);
+    headers.insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("application/x-www-form-urlencoded"),
+    );
+
+    let direct_res = match client
+        .post(url)
+        .headers(headers)
+        .body(body.clone())
+        .send()
+        .await
+    {
+        Ok(resp) => fetch_html_checked(resp, cfg, encoding).await,
+        Err(e) => Err(TransportError::from_reqwest(&e).into()),
+    };
+
+    match direct_res {
+        Ok(html) => Ok(html),
+        Err(err) => {
+            if let Some(ref gw_url) = auth.gateway_url
+                && should_fallback_to_gateway(&err)
+            {
+                let gw_resp = send_via_gateway(
+                    gw_url,
+                    auth.gateway_token.as_deref(),
+                    GatewayMethod::PostForm(body),
+                    url,
+                    auth.cookie.as_deref(),
+                    cfg.timeout_secs,
+                )
+                .await?;
+                return validate_gateway_html(gw_resp, cfg, auth);
+            }
+            Err(err)
+        }
+    }
+}
+
 pub fn auth_headers(auth: &TrackerAuthContext) -> HeaderMap {
     let mut headers = HeaderMap::new();
     headers.insert(USER_AGENT, HeaderValue::from_static(DEFAULT_UA));
+    headers.insert(
+        ACCEPT,
+        HeaderValue::from_static(
+            "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+        ),
+    );
+    headers.insert(
+        ACCEPT_LANGUAGE,
+        HeaderValue::from_static("ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7"),
+    );
     if let Some(cookie) = auth.cookie.as_deref().map(str::trim).filter(|s| !s.is_empty())
-        && let Ok(val) = HeaderValue::from_str(cookie) {
-            headers.insert(COOKIE, val);
-        }
+        && let Ok(val) = HeaderValue::from_str(cookie)
+    {
+        headers.insert(COOKIE, val);
+    }
     headers
 }
 
@@ -267,8 +476,9 @@ pub async fn default_download(
     if !resp.status().is_success() {
         let status = resp.status();
         let headers = resp.headers().clone();
-        let snippet_bytes = read_body_limited(resp, ERROR_SNIPPET_MAX_BYTES)
+        let snippet_bytes = read_body_prefix(resp, ERROR_SNIPPET_MAX_BYTES)
             .await
+            .map(|(b, _)| b)
             .unwrap_or_default();
         let snippet = String::from_utf8_lossy(&snippet_bytes);
         return Err(classify_http_response("Download", status, &headers, &snippet).into());
@@ -384,5 +594,66 @@ mod tests {
             &mirrors
         )
         .is_ok());
+    }
+
+    #[tokio::test]
+    async fn transport_get_html_falls_back_to_external_gateway_on_403_and_captures_cookies() {
+        use axum::http::StatusCode as AxumStatus;
+        use axum::routing::{get, post};
+        use axum::{Json, Router};
+
+        let app = Router::new()
+            .route(
+                "/tracker",
+                get(|| async { (AxumStatus::FORBIDDEN, "<html>Access Denied 403</html>") }),
+            )
+            .route(
+                "/gateway/v1",
+                post(|Json(_body): Json<serde_json::Value>| async {
+                    Json(serde_json::json!({
+                        "status": "ok",
+                        "solution": {
+                            "status": 200,
+                            "response": "<html><table><tr><td><a href=\"/torrent/1\">Release OK</a></td></tr></table></html>",
+                            "cookies": [{ "name": "cf_clearance", "value": "gw_cookie_ok" }]
+                        }
+                    }))
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let cfg = crate::storage::default_trackers(10).into_iter().next().unwrap();
+        let auth = TrackerAuthContext::new(
+            None,
+            None,
+            None,
+            Some(format!("http://{addr}/gateway/v1")),
+            Some("tok".to_string()),
+        );
+
+        let client = Client::new();
+        let html = transport_get_html(
+            &client,
+            &format!("http://{addr}/tracker"),
+            &cfg,
+            &auth,
+            TrackerEncoding::Utf8,
+        )
+        .await
+        .unwrap();
+
+        assert!(html.contains("Release OK"));
+        assert!(auth.used_gateway());
+        assert_eq!(
+            auth.take_refreshed_cookie().as_deref(),
+            Some("cf_clearance=gw_cookie_ok")
+        );
+
+        srv.abort();
     }
 }

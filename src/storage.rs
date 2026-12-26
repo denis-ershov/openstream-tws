@@ -359,6 +359,11 @@ impl StateStore {
         self.inner.read().await.webhooks.clone()
     }
 
+    /// Синхронное чтение списка вебхуков для выделенного OS-потока `tws-history-writer`.
+    pub fn webhooks_blocking(&self) -> Vec<WebhookRecord> {
+        self.inner.blocking_read().webhooks.clone()
+    }
+
     pub async fn get_webhook_by_id(&self, id: &str) -> Option<WebhookRecord> {
         self.inner
             .read()
@@ -530,6 +535,7 @@ pub fn default_trackers(default_timeout_secs: u64) -> Vec<TrackerConfig> {
             allow_insecure_tls: false,
             timeout_secs: default_timeout_secs,
             rate_limit_per_min: 30,
+            feed_interval_secs: None,
             external_gateway_url: None,
             external_gateway_token_enc: None,
             username: None,
@@ -549,6 +555,7 @@ pub fn default_trackers(default_timeout_secs: u64) -> Vec<TrackerConfig> {
             allow_insecure_tls: false,
             timeout_secs: default_timeout_secs,
             rate_limit_per_min: 25,
+            feed_interval_secs: None,
             external_gateway_url: None,
             external_gateway_token_enc: None,
             username: None,
@@ -571,6 +578,7 @@ pub fn default_trackers(default_timeout_secs: u64) -> Vec<TrackerConfig> {
             allow_insecure_tls: false,
             timeout_secs: default_timeout_secs,
             rate_limit_per_min: 25,
+            feed_interval_secs: None,
             external_gateway_url: None,
             external_gateway_token_enc: None,
             username: None,
@@ -593,6 +601,7 @@ pub fn default_trackers(default_timeout_secs: u64) -> Vec<TrackerConfig> {
             allow_insecure_tls: false,
             timeout_secs: default_timeout_secs,
             rate_limit_per_min: 20,
+            feed_interval_secs: None,
             external_gateway_url: None,
             external_gateway_token_enc: None,
             username: None,
@@ -615,6 +624,7 @@ pub fn default_trackers(default_timeout_secs: u64) -> Vec<TrackerConfig> {
             allow_insecure_tls: false,
             timeout_secs: default_timeout_secs,
             rate_limit_per_min: 20,
+            feed_interval_secs: None,
             external_gateway_url: None,
             external_gateway_token_enc: None,
             username: None,
@@ -637,6 +647,7 @@ pub fn default_trackers(default_timeout_secs: u64) -> Vec<TrackerConfig> {
             allow_insecure_tls: false,
             timeout_secs: default_timeout_secs,
             rate_limit_per_min: 20,
+            feed_interval_secs: None,
             external_gateway_url: None,
             external_gateway_token_enc: None,
             username: None,
@@ -656,6 +667,7 @@ pub fn default_trackers(default_timeout_secs: u64) -> Vec<TrackerConfig> {
             allow_insecure_tls: false,
             timeout_secs: default_timeout_secs,
             rate_limit_per_min: 20,
+            feed_interval_secs: None,
             external_gateway_url: None,
             external_gateway_token_enc: None,
             username: None,
@@ -678,6 +690,7 @@ pub fn default_trackers(default_timeout_secs: u64) -> Vec<TrackerConfig> {
             allow_insecure_tls: true,
             timeout_secs: default_timeout_secs,
             rate_limit_per_min: 12,
+            feed_interval_secs: None,
             external_gateway_url: None,
             external_gateway_token_enc: None,
             username: None,

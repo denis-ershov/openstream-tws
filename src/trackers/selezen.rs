@@ -6,8 +6,8 @@ use crate::encoding::{decode_html, encode_form_body, TrackerEncoding};
 use crate::models::{DownloadArtifact, SearchRequest, TrackerConfig, TrackerRelease};
 use crate::trackers::{
     auth_headers, default_download, extract_magnet_from_text, extract_set_cookies,
-    fetch_html_checked, infer_video_categories, parse_size_bytes, parse_u32, resolve_url,
-    BoxFuture, TrackerAdapter, TrackerAuthContext,
+    infer_video_categories, parse_size_bytes, parse_u32, resolve_url, transport_get_html,
+    transport_post_form_html, BoxFuture, TrackerAdapter, TrackerAuthContext,
 };
 use crate::transport::{
     classify_http_response, read_body_limited, validate_bencode_torrent, AccessState,
@@ -71,7 +71,9 @@ impl TrackerAdapter for SelezenAdapter {
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or(req.query.trim());
             let titleonly = if req.imdb_id.is_some() { "0" } else { "3" };
-            let body = encode_form_body(
+            let html_text = transport_post_form_html(
+                client,
+                &format!("{base}/index.php"),
                 &[
                     ("do", "search"),
                     ("subaction", "search"),
@@ -81,22 +83,33 @@ impl TrackerAdapter for SelezenAdapter {
                     ("sortby", "date"),
                     ("resorder", "desc"),
                 ],
+                cfg,
+                auth,
                 TrackerEncoding::Utf8,
-            );
-            let mut headers = auth_headers(auth);
-            headers.insert(
-                CONTENT_TYPE,
-                "application/x-www-form-urlencoded".parse().unwrap(),
-            );
-            let resp = client
-                .post(format!("{base}/index.php"))
-                .headers(headers)
-                .body(body)
-                .send()
-                .await
-                .map_err(|e| TransportError::from_reqwest(&e))?;
-            let html_text = fetch_html_checked(resp, cfg, TrackerEncoding::Utf8).await?;
+            )
+            .await?;
             Ok(parse_selezen_html(&html_text, base, cfg))
+        })
+    }
+
+    fn fetch_latest<'a>(
+        &'a self,
+        client: &'a Client,
+        base_url: &'a str,
+        cfg: &'a TrackerConfig,
+        auth: &'a TrackerAuthContext,
+        limit: usize,
+    ) -> BoxFuture<'a, anyhow::Result<Vec<TrackerRelease>>> {
+        Box::pin(async move {
+            let base = base_url.trim_end_matches('/');
+            let html_text =
+                transport_get_html(client, &format!("{base}/"), cfg, auth, TrackerEncoding::Utf8)
+                    .await?;
+            let mut items = parse_selezen_html(&html_text, base, cfg);
+            if limit > 0 && items.len() > limit {
+                items.truncate(limit);
+            }
+            Ok(items)
         })
     }
 

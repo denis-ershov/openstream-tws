@@ -58,7 +58,7 @@ fn build_test_app() -> (axum::Router, PathBuf) {
         .unwrap(),
     );
     let history = Arc::new(ReleaseHistoryStore::open(&dir).unwrap());
-    let webhooks = WebhookDispatcher::spawn(Arc::clone(&store));
+    let webhooks = WebhookDispatcher::spawn(Arc::clone(&store), Arc::clone(&history));
     let engine = Arc::new(SearchEngine::new(
         Arc::clone(&store),
         Arc::clone(&history),
@@ -69,7 +69,12 @@ fn build_test_app() -> (axum::Router, PathBuf) {
         config.search_deadline_ms,
         config.search_max_concurrency,
     ));
-    let feed = TrackerFeedEngine::spawn(Arc::clone(&engine), 0);
+    let feed = TrackerFeedEngine::spawn(
+        Arc::clone(&engine),
+        Arc::clone(&store),
+        Arc::clone(&history),
+        0,
+    );
 
     let state = AppState {
         config,
@@ -101,7 +106,7 @@ async fn integration_public_native_prowlarr_torznab_metrics_and_mcp() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let hz = body_json(resp).await;
-    assert_eq!(hz["version"], "1.0.0");
+    assert_eq!(hz["version"], "1.1.0");
     assert_eq!(hz["trackersTotal"], 8);
 
     let resp = app
@@ -202,9 +207,11 @@ async fn integration_public_native_prowlarr_torznab_metrics_and_mcp() {
         met.into_body().collect().await.unwrap().to_bytes().to_vec(),
     )
     .unwrap();
-    assert!(met_text.contains("tws_info{version=\"1.0.0\"} 1"));
+    assert!(met_text.contains("tws_info{version=\"1.1.0\"} 1"));
     assert!(met_text.contains("tws_feed_enabled"));
     assert!(met_text.contains("tws_history_dropped_batches_total"));
+    assert!(met_text.contains("tws_webhook_outbox_pending"));
+    assert!(met_text.contains("tws_webhook_outbox_dead_letter"));
 
     // 5. MCP JSON-RPC 2.0: initialize, tools/list, resources/list, resources/read, prompts/list, tools/call
     for (method, params) in [
@@ -345,6 +352,69 @@ async fn integration_admin_csrf_webhooks_ssrf_and_yaml_hot_reload() {
         .await
         .unwrap();
     assert_eq!(del_wh.status(), StatusCode::OK);
+
+    // SQLite Transactional Outbox deliveries endpoint
+    let outbox_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/admin/webhooks/deliveries")
+                .header("cookie", &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(outbox_resp.status(), StatusCode::OK);
+    let outbox_json = body_json(outbox_resp).await;
+    assert!(outbox_json["stats"]["pending"].is_u64());
+    assert!(outbox_json["deliveries"].is_array());
+
+    // External gateway URL validation: blocks metadata IP, allows Docker sidecar & feed_interval_secs
+    let bad_gw = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PATCH)
+                .uri("/api/admin/trackers/1")
+                .header("cookie", &cookie)
+                .header("x-csrf-token", &csrf)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "external_gateway_url": "http://169.254.169.254/v1" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_gw.status(), StatusCode::BAD_REQUEST);
+
+    let ok_gw = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PATCH)
+                .uri("/api/admin/trackers/1")
+                .header("cookie", &cookie)
+                .header("x-csrf-token", &csrf)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "external_gateway_url": "http://gateway:8191/v1",
+                        "external_gateway_token": "tok-123",
+                        "feed_interval_secs": 300
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_gw.status(), StatusCode::OK);
+    let tr_upd = body_json(ok_gw).await;
+    assert_eq!(tr_upd["external_gateway_url"], "http://gateway:8191/v1");
+    assert_eq!(tr_upd["has_external_gateway_token"], true);
+    assert_eq!(tr_upd["feed_interval_secs"], 300);
 
     // Declarative YAML hot-reload CRUD
     let yaml = r#"

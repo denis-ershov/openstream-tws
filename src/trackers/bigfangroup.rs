@@ -4,10 +4,9 @@ use scraper::{Html, Selector};
 use crate::encoding::{encode_query_component, TrackerEncoding};
 use crate::models::{SearchRequest, TrackerConfig, TrackerRelease};
 use crate::trackers::{
-    auth_headers, fetch_html_checked, infer_video_categories, parse_size_bytes, parse_u32,
-    resolve_url, BoxFuture, TrackerAdapter, TrackerAuthContext,
+    infer_video_categories, parse_size_bytes, parse_u32, resolve_url, transport_get_html,
+    BoxFuture, TrackerAdapter, TrackerAuthContext,
 };
-use crate::transport::TransportError;
 
 pub struct BigFanGroupAdapter;
 
@@ -29,13 +28,8 @@ impl TrackerAdapter for BigFanGroupAdapter {
             let q = encode_query_component(req.query.trim(), TrackerEncoding::Windows1251);
             let url =
                 format!("{base}/browse.php?ajax=1&search={q}&cat=0&incldead=1&year=0&format=0");
-            let resp = client
-                .get(&url)
-                .headers(auth_headers(auth))
-                .send()
-                .await
-                .map_err(|e| TransportError::from_reqwest(&e))?;
-            let html_text = fetch_html_checked(resp, cfg, TrackerEncoding::Windows1251).await?;
+            let html_text =
+                transport_get_html(client, &url, cfg, auth, TrackerEncoding::Windows1251).await?;
             Ok(parse_bigfangroup_html(&html_text, base, cfg))
         })
     }

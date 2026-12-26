@@ -159,6 +159,9 @@ const I18N = {
     'webhooks.created': 'Webhook создан',
     'webhooks.deleted': 'Webhook удалён',
     'webhooks.testOk': 'Тестовый webhook доставлен (HTTP {code})',
+    'webhooks.outboxTitle': 'Очередь доставок (SQLite Outbox)',
+    'webhooks.retry': 'Повторить',
+    'webhooks.requeued': 'Доставка #{id} поставлена на повтор',
     'adapters.title': 'Декларативные YAML-адаптеры (Hot-Reload)',
     'adapters.desc': 'Добавляйте кастомные трекеры (ID ≥ 100) без пересборки сервиса. Зеркала проходят SSRF-валидацию.',
     'adapters.placeholder': 'Выберите шаблон выше или вставьте YAML-спецификацию адаптера...',
@@ -167,6 +170,9 @@ const I18N = {
     'adapters.saved': 'Адаптер «{slug}» сохранён и подключён без перезапуска',
     'adapters.reloaded': 'YAML-адаптеры перезагружены ({count})',
     'modal.gateway': 'Внешний транспортный шлюз (опционально)',
+    'modal.gatewayToken': 'Токен внешнего шлюза (Bearer, опционально)',
+    'modal.gatewayTokenPlaceholder': 'Оставьте пустым, чтобы не менять',
+    'modal.feedInterval': 'Интервал Feed Engine (сек, 0 — глобальный)',
     'modal.clearCookie': 'Очистить сохранённые cookie и авто-сессию',
     'health.ok': 'Работает',
     'health.degraded': 'Ошибки',
@@ -400,6 +406,9 @@ const I18N = {
     'webhooks.created': 'Webhook created',
     'webhooks.deleted': 'Webhook deleted',
     'webhooks.testOk': 'Test webhook delivered (HTTP {code})',
+    'webhooks.outboxTitle': 'Delivery Queue (SQLite Outbox)',
+    'webhooks.retry': 'Retry',
+    'webhooks.requeued': 'Delivery #{id} queued for retry',
     'adapters.title': 'Declarative YAML Adapters (Hot-Reload)',
     'adapters.desc': 'Add custom trackers (ID >= 100) without rebuilding. Mirrors are SSRF-validated.',
     'adapters.placeholder': 'Pick a template above or paste a YAML adapter spec...',
@@ -408,6 +417,9 @@ const I18N = {
     'adapters.saved': 'Adapter "{slug}" saved & hot-reloaded',
     'adapters.reloaded': 'Declarative YAML adapters reloaded ({count})',
     'modal.gateway': 'External transport gateway (optional)',
+    'modal.gatewayToken': 'External gateway token (Bearer, optional)',
+    'modal.gatewayTokenPlaceholder': 'Leave empty to keep current',
+    'modal.feedInterval': 'Feed Engine interval (sec, 0 = global)',
     'modal.clearCookie': 'Clear saved cookies and auto-session',
     'health.ok': 'Healthy',
     'health.degraded': 'Degraded',
@@ -641,6 +653,8 @@ let state = {
   historyNextCursor: 0,
   recentReleases: [],
   webhooks: [],
+  webhookOutbox: { pending: 0, delivered: 0, deadLetter: 0 },
+  webhookDeliveries: [],
   catalogTemplates: [],
   declarativeAdapters: [],
   lastSearch: null,
@@ -695,13 +709,14 @@ function showApp() {
 }
 
 async function loadAll() {
-  const [overview, apiKeys, logs, changes, recent, webhooks, catalog, adapters] = await Promise.all([
+  const [overview, apiKeys, logs, changes, recent, webhooks, deliveriesRes, catalog, adapters] = await Promise.all([
     api('/api/admin/overview'),
     api('/api/admin/api-keys'),
     api('/api/admin/logs?limit=120'),
     api('/api/tws/v1/changes?cursor=0&limit=50').catch(() => ({ events: [], nextCursor: 0 })),
     api('/api/tws/v1/recent?limit=30').catch(() => ({ releases: [] })),
     api('/api/admin/webhooks').catch(() => []),
+    api('/api/admin/webhooks/deliveries').catch(() => ({ stats: { pending: 0, delivered: 0, deadLetter: 0 }, deliveries: [] })),
     api('/api/admin/adapters/catalog').catch(() => ({ templates: [] })),
     api('/api/admin/adapters').catch(() => ({ adapters: [] })),
   ]);
@@ -713,6 +728,8 @@ async function loadAll() {
   state.historyNextCursor = changes.nextCursor ?? 0;
   state.recentReleases = recent.releases || [];
   state.webhooks = webhooks || [];
+  state.webhookOutbox = deliveriesRes.stats || overview.webhookOutbox || { pending: 0, delivered: 0, deadLetter: 0 };
+  state.webhookDeliveries = deliveriesRes.deliveries || [];
   state.catalogTemplates = catalog.templates || [];
   state.declarativeAdapters = adapters.adapters || [];
   $('#app-version').textContent = `v${overview.version}`;
@@ -759,7 +776,7 @@ function renderHistory() {
   const feedEl = $('#feed-status-text');
   if (feedEl && state.overview?.feed) {
     const f = state.overview.feed;
-    feedEl.textContent = f.enabled
+    const baseLine = f.enabled
       ? t('feed.statusLine', {
           sec: f.intervalSecs,
           runs: f.runsTotal,
@@ -768,6 +785,51 @@ function renderHistory() {
           total: f.lastTrackersTotal,
         })
       : t('feed.disabled');
+    feedEl.textContent = f.lastError ? `${baseLine} · ⚠ ${f.lastError}` : baseLine;
+  }
+
+  const outboxStatsEl = $('#webhooks-outbox-stats');
+  if (outboxStatsEl) {
+    const ob = state.webhookOutbox || { pending: 0, delivered: 0, deadLetter: 0 };
+    outboxStatsEl.textContent = `${ob.pending ?? 0} pending · ${ob.delivered ?? 0} delivered · ${ob.deadLetter ?? 0} dead`;
+  }
+  const delivEl = $('#webhooks-deliveries-list');
+  if (delivEl) {
+    delivEl.innerHTML = state.webhookDeliveries.length
+      ? state.webhookDeliveries.slice(0, 15).map((d) => {
+          const cls = d.status === 'delivered' ? 'ok' : d.status === 'dead_letter' ? 'err' : 'warn';
+          return `
+            <div class="release-card">
+              <div class="release-main">
+                <div class="release-chips">
+                  <span class="badge ${cls}">${esc(d.status)}</span>
+                  <span class="badge muted-badge">#${d.id} · ${esc(d.eventType)}</span>
+                  <span class="badge muted-badge">${d.attempts}/${d.maxAttempts}</span>
+                  ${d.lastStatusCode ? `<span class="badge info">HTTP ${d.lastStatusCode}</span>` : ''}
+                </div>
+                ${d.lastError ? `<div class="release-meta error mt-6">${esc(d.lastError)}</div>` : ''}
+              </div>
+              <div class="release-actions">
+                ${d.status !== 'delivered' ? `<button class="btn btn-secondary btn-sm" data-retry-deliv="${d.id}" type="button">${esc(t('webhooks.retry'))}</button>` : ''}
+              </div>
+            </div>`;
+        }).join('')
+      : '';
+    $$('[data-retry-deliv]').forEach((b) => {
+      b.onclick = async () => {
+        const id = Number(b.dataset.retryDeliv);
+        b.disabled = true;
+        try {
+          await api(`/api/admin/webhooks/deliveries/${id}/retry`, { method: 'POST' });
+          toast(t('webhooks.requeued', { id }));
+          await loadAll();
+        } catch (err) {
+          toast(err.message);
+        } finally {
+          b.disabled = false;
+        }
+      };
+    });
   }
 
   const whEl = $('#webhooks-list');
@@ -1039,7 +1101,9 @@ async function diagnoseTracker(id, btn) {
           <span class="badge ${m.accessState === 'available' ? 'ok' : 'warn'}">${esc(m.accessState)}${m.httpStatus ? ` (${m.httpStatus})` : ''}</span>
         </div>
         <div class="tracker-meta mt-6">
-          <div>${t('trackers.latency')}: ${m.latencyMs} ${t('sys.ms')}${m.serverHeader ? ` · Server: ${esc(m.serverHeader)}` : ''}${m.cfRay ? ` · CF-Ray: ${esc(m.cfRay)}` : ''}</div>
+          <div>${t('trackers.latency')}: ${m.latencyMs} ${t('sys.ms')} · ${fmtBytes(m.bodyBytes)}${m.bodyTruncated ? ' (prefix)' : ''}${m.serverHeader ? ` · Server: ${esc(m.serverHeader)}` : ''}${m.cfRay ? ` · CF-Ray: ${esc(m.cfRay)}` : ''}</div>
+          ${m.searchAccessState ? `<div>Search probe: <strong>${esc(m.searchAccessState)}</strong>${m.searchHttpStatus ? ` (${m.searchHttpStatus})` : ''}${m.searchLatencyMs != null ? ` · ${m.searchLatencyMs} ${t('sys.ms')}` : ''}${m.searchError ? ` — ${esc(m.searchError)}` : ''}</div>` : ''}
+          ${m.gatewayTested ? `<div>External Gateway: <strong>${esc(m.gatewayAccessState || 'error')}</strong>${m.gatewayHttpStatus ? ` (${m.gatewayHttpStatus})` : ''}${m.gatewayLatencyMs != null ? ` · ${m.gatewayLatencyMs} ${t('sys.ms')}` : ''}${m.gatewayError ? ` — ${esc(m.gatewayError)}` : ''}</div>` : ''}
           ${m.error ? `<div class="error">${esc(m.error)}</div>` : ''}
           <div class="tracker-hint">${esc(m.recommendation)}</div>
         </div>
@@ -1096,9 +1160,11 @@ function openEditModal(id) {
   $('#edit-mirrors').value = (tr.mirrors || []).join('\n');
   $('#edit-proxy').value = tr.proxy_url || '';
   if ($('#edit-gateway')) $('#edit-gateway').value = tr.external_gateway_url || '';
+  if ($('#edit-gateway-token')) $('#edit-gateway-token').value = '';
   $('#edit-insecure-tls').checked = Boolean(tr.allow_insecure_tls);
   $('#edit-timeout').value = tr.timeout_secs || 12;
   $('#edit-rpm').value = tr.rate_limit_per_min || 25;
+  if ($('#edit-feed-interval')) $('#edit-feed-interval').value = tr.feed_interval_secs || 0;
   $('#edit-username').value = tr.username || '';
   $('#edit-password').value = '';
   $('#edit-cookie').value = '';
@@ -1563,8 +1629,12 @@ $('#tracker-form').onsubmit = async (e) => {
     allow_insecure_tls: $('#edit-insecure-tls').checked,
     timeout_secs: Number($('#edit-timeout').value) || 12,
     rate_limit_per_min: Number($('#edit-rpm').value) || 25,
+    feed_interval_secs: Number($('#edit-feed-interval')?.value || 0),
     username: $('#edit-username').value.trim(),
   };
+  if ($('#edit-gateway-token')?.value.trim()) {
+    payload.external_gateway_token = $('#edit-gateway-token').value.trim();
+  }
   if ($('#edit-password').value) payload.password = $('#edit-password').value;
   if ($('#edit-clear-cookie')?.checked) {
     payload.clear_cookie = true;

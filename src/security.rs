@@ -259,6 +259,42 @@ pub fn validate_proxy_url(raw: &str) -> anyhow::Result<String> {
     Ok(trimmed.to_string())
 }
 
+/// Валидация URL внешнего транспортного шлюза (`http` / `https`).
+/// Разрешает локальные и Docker sidecar-шлюзы (например, `http://gateway:8191/v1`),
+/// но блокирует cloud metadata и link-local адреса.
+pub fn validate_gateway_url(raw: &str) -> anyhow::Result<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    let parsed = Url::parse(trimmed)
+        .map_err(|_| anyhow::anyhow!("Некорректный URL внешнего шлюза: {trimmed}"))?;
+    match parsed.scheme() {
+        "http" | "https" => {}
+        s => anyhow::bail!(
+            "Недопустимая схема внешнего шлюза '{s}' (разрешены только http/https)"
+        ),
+    }
+    let Some(host) = parsed.host_str() else {
+        anyhow::bail!("В URL внешнего шлюза отсутствует хост");
+    };
+    let host_lower = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if host_lower == "metadata.google.internal" || host_lower == "metadata.goog" {
+        anyhow::bail!("Запрещённый metadata-хост в URL внешнего шлюза: {host}");
+    }
+    if let Ok(ip) = host_lower.trim_matches(&['[', ']'][..]).parse::<IpAddr>() {
+        let is_link_local = match ip {
+            IpAddr::V4(v4) => v4.is_link_local() || v4.is_unspecified() || v4.is_broadcast(),
+            IpAddr::V6(v6) => {
+                v6.is_unspecified()
+                    || ((v6.segments()[0] & 0xffc0) == 0xfe80)
+                    || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_link_local())
+            }
+        };
+        if is_link_local {
+            anyhow::bail!("Link-local / metadata IP запрещён в URL внешнего шлюза: {ip}");
+        }
+    }
+    Ok(trimmed.to_string())
+}
+
 pub fn is_private_or_loopback_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),

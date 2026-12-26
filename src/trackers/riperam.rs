@@ -5,8 +5,8 @@ use scraper::{Html, Selector};
 use crate::encoding::{encode_form_body, encode_query_component, TrackerEncoding};
 use crate::models::{SearchRequest, TrackerConfig, TrackerRelease};
 use crate::trackers::{
-    auth_headers, extract_set_cookies, fetch_html_checked, infer_video_categories,
-    parse_size_bytes, parse_u32, resolve_url, BoxFuture, TrackerAdapter, TrackerAuthContext,
+    extract_set_cookies, infer_video_categories, parse_size_bytes, parse_u32, resolve_url,
+    transport_get_html, BoxFuture, TrackerAdapter, TrackerAuthContext,
 };
 use crate::transport::{AccessState, TransportError};
 
@@ -66,13 +66,8 @@ impl TrackerAdapter for RiperAmAdapter {
             let url = format!(
                 "{base}/search.php?tracker_search=torrent&keywords={q}&terms=all&fp=0&sc=1&sf=titleonly&sr=topics&sk=t&sd=d&st=0&ch=300&t=0"
             );
-            let resp = client
-                .get(&url)
-                .headers(auth_headers(auth))
-                .send()
-                .await
-                .map_err(|e| TransportError::from_reqwest(&e))?;
-            let html_text = fetch_html_checked(resp, cfg, TrackerEncoding::Utf8).await?;
+            let html_text =
+                transport_get_html(client, &url, cfg, auth, TrackerEncoding::Utf8).await?;
             Ok(parse_riperam_html(&html_text, base, cfg))
         })
     }

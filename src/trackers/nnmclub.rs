@@ -1,15 +1,13 @@
 use chrono::{DateTime, Utc};
-use reqwest::header::CONTENT_TYPE;
 use reqwest::Client;
 use scraper::{Html, Selector};
 
-use crate::encoding::{encode_form_body, TrackerEncoding};
+use crate::encoding::TrackerEncoding;
 use crate::models::{SearchRequest, TrackerConfig, TrackerRelease};
 use crate::trackers::{
-    auth_headers, fetch_html_checked, infer_video_categories, parse_size_bytes, parse_u32,
-    resolve_url, BoxFuture, TrackerAdapter, TrackerAuthContext,
+    infer_video_categories, parse_size_bytes, parse_u32, resolve_url, transport_post_form_html,
+    BoxFuture, TrackerAdapter, TrackerAuthContext,
 };
-use crate::transport::TransportError;
 
 pub struct NnmClubAdapter;
 
@@ -36,7 +34,9 @@ impl TrackerAdapter for NnmClubAdapter {
                 .is_some_and(|c| !c.is_empty());
             let sds = if has_cookie { "-1" } else { "4" };
 
-            let body = encode_form_body(
+            let html_text = transport_post_form_html(
+                client,
+                &url,
                 &[
                     ("f[]", "-1"),
                     ("o", "1"),
@@ -50,23 +50,11 @@ impl TrackerAdapter for NnmClubAdapter {
                     ("nm", req.query.trim()),
                     ("submit", "Поиск"),
                 ],
+                cfg,
+                auth,
                 TrackerEncoding::Windows1251,
-            );
-
-            let mut headers = auth_headers(auth);
-            headers.insert(
-                CONTENT_TYPE,
-                "application/x-www-form-urlencoded".parse().unwrap(),
-            );
-
-            let resp = client
-                .post(&url)
-                .headers(headers)
-                .body(body)
-                .send()
-                .await
-                .map_err(|e| TransportError::from_reqwest(&e))?;
-            let html_text = fetch_html_checked(resp, cfg, TrackerEncoding::Windows1251).await?;
+            )
+            .await?;
             Ok(parse_nnmclub_html(&html_text, base, cfg))
         })
     }

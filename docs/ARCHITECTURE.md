@@ -1,6 +1,6 @@
 # Архитектура OpenStream TWS
 
-> **Версия:** `1.0.0` (Stable Release)  
+> **Версия:** `1.1.0` (Core Reliability & Reliable Monitoring)  
 > **Обновлено:** 2026-12-26
 
 ## 1. Назначение и границы
@@ -28,24 +28,25 @@ AniSync / Sonarr / Radarr / AI Agents (MCP) / Admin UI (RU/EN + WebMCP)
   └── Admin API + Embedded UI (/api/admin/*, /search, /trackers, /history, /parser, /clients, /system)
         │
         ▼
-  SearchEngine (Memory-Weighted Moka Cache · Cancellation-Safe Singleflight · Search Deadline · Semaphore · Circuit Breaker · Per-HTTP Governor RL)
-  + TrackerFeedEngine (автономный фоновый сбор последних раздач, TWS_FEED_INTERVAL_SECS)
+  SearchEngine (Memory-Weighted Moka Cache с ключом по categories и post-cache limit · Cancellation-Safe Singleflight · Search Deadline · Semaphore · Circuit Breaker · Per-HTTP Governor RL)
+  + TrackerFeedEngine (автономный сбор через adapter.fetch_latest(), индивидуальные интервалы и SQLite feed_checkpoints)
   + openstream-release-parser (standalone workspace crate v2.0, WASM-ready)
         │
         ├──► Adaptive Transport Engine (src/transport/)
         │    ├── ClientPool (double-checked locking, долгоживущие reqwest::Client по трекеру)
+        │    ├── ExternalGatewayClient (src/transport/gateway.rs — автоматический fallback при 403/Challenge/CAPTCHA + автосохранение cookies)
         │    ├── SafeDnsResolver + Safe RedirectPolicy (SSRF/DNS-rebinding защита)
-        │    ├── Streamed body limits + семантический BEP-3/BEP-52 валидатор .torrent
+        │    ├── Streamed body limits (read_body_limited / read_body_prefix) + семантический BEP-3/BEP-52 валидатор .torrent
         │    ├── ResponseClassifier → AccessState (401/403/429/CAPTCHA/Challenge/SessionExpired)
-        │    ├── Tracker Diagnostics (403/CF-Ray/TLS/рекомендации) + мастер импорта Cookie (cURL/JSON/Header)
+        │    ├── Tracker Diagnostics (256 КБ префикс + проверка поиска + живой тест External Gateway) + мастер импорта Cookie
         │    └── 1× Auto-Relogin при SessionExpired + адаптивный Retry-After backoff
         │
         ├──► Tracker Adapters (8 встроенных + hot-reload YAML-адаптеры из /data/trackers/*.yaml + встроенный каталог)
         │    (RuTor · NNMClub · BigFANGroup · Kinozal · RuTracker · seleZen · RiperAM · torrent.by)
         │
         ├──► StateStore (/data/state.json · атомарная запись · AES-256-GCM · in-memory SHA-256 индекс API-ключей · Webhooks)
-        ├──► ReleaseHistoryStore (/data/history.db · встроенный SQLite WAL · bounded writer + spawn_blocking reads)
-        └──► WebhookDispatcher (HMAC-SHA256 подпись X-TWS-Signature-256 · SSRF-защита · retry/backoff)
+        ├──► ReleaseHistoryStore (/data/history.db · SQLite WAL · listing_id / content_id / revision / episodes_max · feed_checkpoints · Transactional Outbox webhook_deliveries)
+        └──► WebhookDispatcher (SQLite Transactional Outbox · параллельная доставка ≤ 8 · HMAC-SHA256 · backoff + dead_letter + retry)
 ```
 
 ## 3. Безопасность и модель угроз

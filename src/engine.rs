@@ -121,19 +121,21 @@ impl SearchEngine {
             .time_to_live(Duration::from_secs(cache_ttl_secs.max(10)))
             .build();
 
-        // Выделенный ограниченный воркер записи в SQLite WAL + уведомление Webhooks
+        // Выделенный ограниченный воркер записи в SQLite WAL + Transactional Outbox Webhooks
         let (history_tx, mut history_rx) =
             mpsc::channel::<Vec<TrackerRelease>>(HISTORY_QUEUE_CAPACITY);
+        let store_for_hist = Arc::clone(&store);
         std::thread::Builder::new()
             .name("tws-history-writer".to_string())
             .spawn(move || {
                 while let Some(batch) = history_rx.blocking_recv() {
-                    match history.ingest_releases(&batch) {
+                    let hooks = store_for_hist.webhooks_blocking();
+                    match history.ingest_releases_with_webhooks(&batch, &hooks) {
                         Ok(events) => {
                             if !events.is_empty()
                                 && let Some(ref disp) = webhooks
                             {
-                                disp.notify(events);
+                                disp.wake();
                             }
                         }
                         Err(err) => {
@@ -214,7 +216,7 @@ impl SearchEngine {
         self.history_dropped_batches.load(Ordering::Relaxed)
     }
 
-    fn enqueue_history_batch(&self, batch: Vec<TrackerRelease>) {
+    pub fn enqueue_history_batch(&self, batch: Vec<TrackerRelease>) {
         if batch.is_empty() {
             return;
         }
@@ -260,6 +262,12 @@ impl SearchEngine {
         self.cache.invalidate_all();
         self.cache.run_pending_tasks().await;
         self.push_log("info", "cache", "Search cache cleared manually").await;
+    }
+
+    /// Тихая инвалидация поискового кэша (вызывается при изменении конфигурации трекеров / YAML-адаптеров).
+    pub async fn invalidate_cache(&self) {
+        self.cache.invalidate_all();
+        self.cache.run_pending_tasks().await;
     }
 
     pub fn cache_entry_count(&self) -> u64 {
@@ -328,12 +336,14 @@ impl SearchEngine {
         let cache_key = build_cache_key(&req);
 
         if !req.bypass_cache
-            && let Some(mut cached) = self.cache.get(&cache_key).await {
-                self.cache_hits.fetch_add(1, Ordering::Relaxed);
-                cached.from_cache = true;
-                cached.total_latency_ms = started.elapsed().as_millis() as u64;
-                return cached;
-            }
+            && let Some(mut cached) = self.cache.get(&cache_key).await
+        {
+            self.cache_hits.fetch_add(1, Ordering::Relaxed);
+            cached.from_cache = true;
+            cached.total_latency_ms = started.elapsed().as_millis() as u64;
+            apply_limit(&mut cached, req.limit);
+            return cached;
+        }
         self.cache_misses.fetch_add(1, Ordering::Relaxed);
 
         // Cancellation-safe Singleflight:
@@ -355,6 +365,7 @@ impl SearchEngine {
                     Ok(mut shared) => {
                         shared.from_cache = true;
                         shared.total_latency_ms = started.elapsed().as_millis() as u64;
+                        apply_limit(&mut shared, req.limit);
                         return shared;
                     }
                     Err(broadcast::error::RecvError::Closed) => {
@@ -373,17 +384,18 @@ impl SearchEngine {
                 completed: false,
             };
 
-            let outcome = self.execute_parallel_search(&req, started).await;
-            // Записываем найденные раздачи в SQLite WAL history через ограниченный фоновый воркер
+            let mut outcome = self.execute_parallel_search(&req, started).await;
+            // Записываем полную пачку найденных раздач в SQLite WAL history через ограниченный фоновый воркер
             if !outcome.releases.is_empty() {
                 self.enqueue_history_batch(outcome.releases.clone());
             }
-            // Кэшируем только полные (не обрезанные дедлайном) и непустые результаты
+            // Кэшируем полную (не обрезанную `limit` и дедлайном) выдачу
             if !outcome.releases.is_empty() && !outcome.partial && !req.bypass_cache {
                 self.cache.insert(cache_key.clone(), outcome.clone()).await;
             }
 
             guard.complete(outcome.clone());
+            apply_limit(&mut outcome, req.limit);
             return outcome;
         }
     }
@@ -460,6 +472,7 @@ impl SearchEngine {
                                 count: 0,
                                 error: Some(format!("Search deadline exceeded ({deadline_ms}ms)")),
                                 mirror: None,
+                                via_gateway: false,
                             };
                             let _ = tx.send(StreamSearchEvent::Tracker { diagnostic: diag, releases: Vec::new() }).await;
                         }
@@ -559,6 +572,7 @@ impl SearchEngine {
                             count: 0,
                             error: Some(msg),
                             mirror: None,
+                            via_gateway: false,
                         });
                     }
                     break;
@@ -568,15 +582,24 @@ impl SearchEngine {
 
         diagnostics.sort_by_key(|d| d.indexer_id);
 
+        if !req.categories.is_empty() {
+            releases.retain(|rel| {
+                rel.categories.is_empty()
+                    || rel.categories.iter().any(|c| {
+                        req.categories.contains(c)
+                            || req.categories.iter().any(|req_cat| {
+                                (*req_cat % 1000 == 0) && (*c / 1000 == *req_cat / 1000)
+                            })
+                    })
+            });
+        }
+
         releases.sort_by(|a, b| {
             b.seeders
                 .unwrap_or(0)
                 .cmp(&a.seeders.unwrap_or(0))
                 .then_with(|| b.size.unwrap_or(0).cmp(&a.size.unwrap_or(0)))
         });
-        if req.limit > 0 && releases.len() > req.limit {
-            releases.truncate(req.limit);
-        }
 
         SearchOutcome {
             releases,
@@ -626,6 +649,7 @@ impl SearchEngine {
                         count: 0,
                         error: Some(err_msg),
                         mirror: None,
+                        via_gateway: false,
                     },
                 );
             }
@@ -651,6 +675,7 @@ impl SearchEngine {
                     count: 0,
                     error: Some("No adapter registered".to_string()),
                     mirror: None,
+                    via_gateway: false,
                 },
             );
         };
@@ -676,6 +701,7 @@ impl SearchEngine {
                         count: 0,
                         error: Some(te.message),
                         mirror: None,
+                        via_gateway: false,
                     },
                 );
             }
@@ -755,6 +781,16 @@ impl SearchEngine {
             match attempt_res {
                 Ok(items) => {
                     let latency = started.elapsed().as_millis() as u64;
+                    let used_gw = auth.used_gateway();
+                    if let Some(fresh_cookie) = auth.take_refreshed_cookie() {
+                        let _ = self.store.save_session_cookie(tracker.id, &fresh_cookie).await;
+                        self.push_log(
+                            "info",
+                            &tracker.slug,
+                            format!("Session cookie refreshed via External Gateway ({mirror})"),
+                        )
+                        .await;
+                    }
                     self.record_success(tracker.id, latency, mirror).await;
                     return (
                         items.clone(),
@@ -769,6 +805,7 @@ impl SearchEngine {
                             count: items.len(),
                             error: None,
                             mirror: Some(mirror.clone()),
+                            via_gateway: used_gw,
                         },
                     );
                 }
@@ -812,6 +849,197 @@ impl SearchEngine {
                 count: 0,
                 error: Some(best_err.message),
                 mirror: best_mirror,
+                via_gateway: auth.used_gateway(),
+            },
+        )
+    }
+
+    /// Автономный сбор ленты свежих раздач одного трекера через `adapter.fetch_latest()`
+    /// (в хронологическом порядке, без сортировки по сидерам и без обрезки общим лимитом поиска).
+    pub async fn poll_tracker_latest(
+        &self,
+        tracker: TrackerConfig,
+        limit: usize,
+    ) -> (Vec<TrackerRelease>, TrackerSearchDiagnostic) {
+        let started = Instant::now();
+        if let Some((state, remaining_secs)) = self.active_cooldown(tracker.id).await {
+            return (
+                Vec::new(),
+                TrackerSearchDiagnostic {
+                    indexer_id: tracker.id,
+                    slug: tracker.slug,
+                    name: tracker.name,
+                    ok: false,
+                    access_state: state,
+                    http_status: None,
+                    latency_ms: 0,
+                    count: 0,
+                    error: Some(format!("Tracker in cooldown ({remaining_secs}s)")),
+                    mirror: None,
+                    via_gateway: false,
+                },
+            );
+        }
+
+        let adapter = {
+            let guard = self
+                .declarative_specs
+                .read()
+                .unwrap_or_else(|e| e.into_inner());
+            adapter_for_slug(&tracker.slug, &guard)
+        };
+        let Some(adapter) = adapter else {
+            return (
+                Vec::new(),
+                TrackerSearchDiagnostic {
+                    indexer_id: tracker.id,
+                    slug: tracker.slug,
+                    name: tracker.name,
+                    ok: false,
+                    access_state: AccessState::Unknown,
+                    http_status: None,
+                    latency_ms: 0,
+                    count: 0,
+                    error: Some("No adapter registered".to_string()),
+                    mirror: None,
+                    via_gateway: false,
+                },
+            );
+        };
+
+        let client = match self.client_pool.search_client(&tracker).await {
+            Ok(c) => c,
+            Err(err) => {
+                let te = TransportError::new(
+                    AccessState::NetworkError,
+                    format!("HTTP client error: {err}"),
+                );
+                self.record_failure(tracker.id, &te, None).await;
+                return (
+                    Vec::new(),
+                    TrackerSearchDiagnostic {
+                        indexer_id: tracker.id,
+                        slug: tracker.slug,
+                        name: tracker.name,
+                        ok: false,
+                        access_state: te.state,
+                        http_status: te.http_status,
+                        latency_ms: started.elapsed().as_millis() as u64,
+                        count: 0,
+                        error: Some(te.message),
+                        mirror: None,
+                        via_gateway: false,
+                    },
+                );
+            }
+        };
+
+        let mut auth = self.build_auth_context(&tracker);
+        let mut best_err = TransportError::new(AccessState::NetworkError, "No mirrors configured");
+        let mut best_mirror: Option<String> = tracker.mirrors.first().cloned();
+        let mut relogin_attempted = false;
+
+        for mirror in &tracker.mirrors {
+            if tracker.requires_auth
+                && auth.cookie.is_none()
+                && auth.username.is_some()
+                && auth.password.is_some()
+            {
+                relogin_attempted = true;
+                self.acquire_rate_limit(tracker.id, tracker.rate_limit_per_min)
+                    .await;
+                if let Ok(Some(cookie)) = adapter.login(&client, mirror, &auth).await {
+                    auth.cookie = Some(cookie.clone());
+                    let _ = self.store.save_session_cookie(tracker.id, &cookie).await;
+                }
+            }
+
+            self.acquire_rate_limit(tracker.id, tracker.rate_limit_per_min)
+                .await;
+            let mut attempt_res = adapter
+                .fetch_latest(&client, mirror, &tracker, &auth, limit)
+                .await;
+
+            if let Err(ref err) = attempt_res {
+                let te = TransportError::from_anyhow(err);
+                if te.state == AccessState::SessionExpired
+                    && !relogin_attempted
+                    && auth.username.is_some()
+                    && auth.password.is_some()
+                {
+                    relogin_attempted = true;
+                    let _ = self.store.clear_session_cookie(tracker.id).await;
+                    self.acquire_rate_limit(tracker.id, tracker.rate_limit_per_min)
+                        .await;
+                    if let Ok(Some(new_cookie)) = adapter.login(&client, mirror, &auth).await {
+                        auth.cookie = Some(new_cookie.clone());
+                        let _ = self.store.save_session_cookie(tracker.id, &new_cookie).await;
+                        self.acquire_rate_limit(tracker.id, tracker.rate_limit_per_min)
+                            .await;
+                        attempt_res = adapter
+                            .fetch_latest(&client, mirror, &tracker, &auth, limit)
+                            .await;
+                    }
+                }
+            }
+
+            match attempt_res {
+                Ok(items) => {
+                    let latency = started.elapsed().as_millis() as u64;
+                    let used_gw = auth.used_gateway();
+                    if let Some(fresh_cookie) = auth.take_refreshed_cookie() {
+                        let _ = self.store.save_session_cookie(tracker.id, &fresh_cookie).await;
+                    }
+                    self.record_success(tracker.id, latency, mirror).await;
+                    return (
+                        items.clone(),
+                        TrackerSearchDiagnostic {
+                            indexer_id: tracker.id,
+                            slug: tracker.slug,
+                            name: tracker.name,
+                            ok: true,
+                            access_state: AccessState::Available,
+                            http_status: Some(200),
+                            latency_ms: latency,
+                            count: items.len(),
+                            error: None,
+                            mirror: Some(mirror.clone()),
+                            via_gateway: used_gw,
+                        },
+                    );
+                }
+                Err(err) => {
+                    let te = TransportError::from_anyhow(&err);
+                    if best_err.message == "No mirrors configured"
+                        || te.state.diagnostic_priority() > best_err.state.diagnostic_priority()
+                    {
+                        best_err = te.clone();
+                        best_mirror = Some(mirror.clone());
+                    }
+                    if te.state == AccessState::RateLimited {
+                        break;
+                    }
+                }
+            }
+        }
+
+        let latency = started.elapsed().as_millis() as u64;
+        self.record_failure(tracker.id, &best_err, best_mirror.as_deref())
+            .await;
+        (
+            Vec::new(),
+            TrackerSearchDiagnostic {
+                indexer_id: tracker.id,
+                slug: tracker.slug,
+                name: tracker.name,
+                ok: false,
+                access_state: best_err.state,
+                http_status: best_err.http_status,
+                latency_ms: latency,
+                count: 0,
+                error: Some(best_err.message),
+                mirror: best_mirror,
+                via_gateway: auth.used_gateway(),
             },
         )
     }
@@ -893,11 +1121,14 @@ impl SearchEngine {
     fn build_auth_context(&self, tracker: &TrackerConfig) -> TrackerAuthContext {
         let manual_cookie = self.store.decrypt_opt(&tracker.cookie_enc);
         let session_cookie = self.store.decrypt_opt(&tracker.session_cookie_enc);
-        TrackerAuthContext {
-            username: tracker.username.clone(),
-            password: self.store.decrypt_opt(&tracker.password_enc),
-            cookie: manual_cookie.or(session_cookie),
-        }
+        let gateway_token = self.store.decrypt_opt(&tracker.external_gateway_token_enc);
+        TrackerAuthContext::new(
+            tracker.username.clone(),
+            self.store.decrypt_opt(&tracker.password_enc),
+            manual_cookie.or(session_cookie),
+            tracker.external_gateway_url.clone(),
+            gateway_token,
+        )
     }
 
     async fn active_cooldown(&self, tracker_id: u32) -> Option<(AccessState, u64)> {
@@ -1043,14 +1274,24 @@ fn estimate_outcome_bytes(key: &str, outcome: &SearchOutcome) -> u32 {
     bytes.clamp(128, u32::MAX as usize) as u32
 }
 
+fn apply_limit(outcome: &mut SearchOutcome, limit: usize) {
+    if limit > 0 && outcome.releases.len() > limit {
+        outcome.releases.truncate(limit);
+    }
+}
+
 fn build_cache_key(req: &SearchRequest) -> String {
     let mut ids = req.indexer_ids.clone().unwrap_or_default();
     ids.sort_unstable();
+    let mut cats = req.categories.clone();
+    cats.sort_unstable();
+    cats.dedup();
     format!(
-        "q={}|imdb={}|ids={:?}|dis={}",
+        "q={}|imdb={}|ids={:?}|cats={:?}|dis={}",
         req.query.trim().to_ascii_lowercase(),
         req.imdb_id.as_deref().unwrap_or(""),
         ids,
+        cats,
         req.include_disabled
     )
 }
@@ -1185,5 +1426,28 @@ mod tests {
             .contains("Rate limited"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cache_key_separates_categories_and_limit_does_not_change_key() {
+        let base = SearchRequest {
+            query: "Dune".to_string(),
+            imdb_id: None,
+            categories: vec![5000, 2000],
+            indexer_ids: Some(vec![2, 1]),
+            include_disabled: false,
+            ignore_cooldown: false,
+            limit: 10,
+            bypass_cache: false,
+        };
+        let mut same_diff_order_and_limit = base.clone();
+        same_diff_order_and_limit.categories = vec![2000, 5000, 5000];
+        same_diff_order_and_limit.indexer_ids = Some(vec![1, 2]);
+        same_diff_order_and_limit.limit = 200;
+        assert_eq!(build_cache_key(&base), build_cache_key(&same_diff_order_and_limit));
+
+        let mut diff_cat = base.clone();
+        diff_cat.categories = vec![5070];
+        assert_ne!(build_cache_key(&base), build_cache_key(&diff_cat));
     }
 }

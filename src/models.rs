@@ -17,6 +17,9 @@ pub struct TrackerConfig {
     pub allow_insecure_tls: bool,
     pub timeout_secs: u64,
     pub rate_limit_per_min: u32,
+    /// Индивидуальный интервал опроса в Feed Engine (в секундах; None = глобальный `TWS_FEED_INTERVAL_SECS`).
+    #[serde(default)]
+    pub feed_interval_secs: Option<u64>,
     /// Опциональный внешний HTTP-шлюз транспорта (например, корпоративный или домашний шлюз).
     #[serde(default)]
     pub external_gateway_url: Option<String>,
@@ -69,6 +72,7 @@ pub struct TrackerPublicView {
     pub allow_insecure_tls: bool,
     pub timeout_secs: u64,
     pub rate_limit_per_min: u32,
+    pub feed_interval_secs: Option<u64>,
     pub external_gateway_url: Option<String>,
     pub has_external_gateway_token: bool,
     pub username: Option<String>,
@@ -266,6 +270,8 @@ pub struct TrackerSearchDiagnostic {
     pub count: usize,
     pub error: Option<String>,
     pub mirror: Option<String>,
+    #[serde(default)]
+    pub via_gateway: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

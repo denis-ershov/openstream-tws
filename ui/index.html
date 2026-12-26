@@ -260,6 +260,11 @@
             <button type="submit" class="btn btn-primary btn-sm" data-i18n="webhooks.create">Добавить</button>
           </form>
           <div id="webhooks-list" class="stack mt-16"></div>
+          <div class="section-head mt-16">
+            <h4 data-i18n="webhooks.outboxTitle">Очередь доставок (SQLite Outbox)</h4>
+            <span id="webhooks-outbox-stats" class="badge muted-badge">0 pending · 0 delivered · 0 dead</span>
+          </div>
+          <div id="webhooks-deliveries-list" class="stack mt-6"></div>
         </div>
 
         <div class="grid-2 mt-16">
@@ -460,7 +465,11 @@
       </label>
       <label class="field">
         <span data-i18n="modal.gateway">Внешний транспортный шлюз (опционально)</span>
-        <input id="edit-gateway" type="text" placeholder="http://gateway:8191" />
+        <input id="edit-gateway" type="text" placeholder="http://gateway:8191/v1" />
+      </label>
+      <label class="field">
+        <span data-i18n="modal.gatewayToken">Токен внешнего шлюза (Bearer, опционально)</span>
+        <input id="edit-gateway-token" type="password" autocomplete="new-password" data-i18n-placeholder="modal.gatewayTokenPlaceholder" placeholder="Оставьте пустым, чтобы не менять" />
       </label>
       <label class="checkbox-inline">
         <input id="edit-insecure-tls" type="checkbox" />
@@ -476,6 +485,10 @@
           <input id="edit-rpm" type="number" min="5" max="300" />
         </label>
       </div>
+      <label class="field">
+        <span data-i18n="modal.feedInterval">Интервал Feed Engine (сек, 0 — глобальный)</span>
+        <input id="edit-feed-interval" type="number" min="0" max="86400" placeholder="0" />
+      </label>
       <div class="grid-2">
         <label class="field">
           <span data-i18n="modal.username">Логин (для приватных)</span>

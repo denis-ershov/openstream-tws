@@ -1,8 +1,8 @@
 # Roadmap OpenStream TWS
 
-> **Текущая версия:** `v1.0.0` (Stable Release)  
+> **Текущая версия:** `v1.1.0` (Core Reliability & Reliable Monitoring)  
 > **Обновлено:** 2026-12-26  
-> **Позиционирование:** *OpenStream TWS — Lightweight, API-first Torrent Discovery Engine written in Rust.*
+> **Позиционирование:** *OpenStream TWS — Torrent Discovery & Release Intelligence Engine written in Rust.*
 
 ---
 
@@ -37,3 +37,15 @@
   - Встроенный каталог готовых шаблонов (`GET /api/admin/adapters/catalog`: TorrentPier, TBDev, Generic UTF-8) с редактором прямо в Admin UI.
 - [x] **`v1.0.0` — Public Stable Release:**
   - Выделенная библиотека `src/lib.rs` и полный набор интеграционных тестов (`tests/integration_api.rs`), замороженный Native API v1, актуальная документация и подтверждённые бенчмарки.
+- [x] **`v1.0.1` + `v1.1.0` — Core Reliability & Reliable Monitoring:**
+  - Реальная маршрутизация через **External Gateway** (`src/transport/gateway.rs`) при `403` / anti-bot challenge / CAPTCHA с автосохранением свежих cookie в сессию трекера.
+  - Разделение идентификаторов в SQLite (`listing_id`, `content_id`, `revision`, `episodes_max`), точное детектирование `release.episodes_added` (только при росте номера серии) и `release.infohash_changed` в рамках одной темы.
+  - Автономный **Tracker Feed Engine** через `adapter.fetch_latest()` (без сортировки по сидерам и обрезки общим лимитом), индивидуальные `feed_interval_secs`, SQLite `feed_checkpoints` и заполнение `last_error`.
+  - **SQLite Transactional Outbox** для Webhooks (`webhook_deliveries`, параллельная доставка, backoff + `dead_letter`, retention, ручной retry через Admin API и UI).
+  - Исправление ключа кэша (`categories`, post-cache `limit` + автоматическая инвалидация при правках трекеров/адаптеров) и диагностика без обрезки страниц > 64 КБ (`read_body_prefix` 256 КБ + проверка поиска + живой тест External Gateway).
+
+---
+
+## 3. Следующие направления (`v1.2+`)
+- [ ] **`v1.2.0` — Release Intelligence:** группировка версий релиза, сопоставление с AniList / TMDB / Shikimori, подписки на конкретные сериалы и аниме.
+- [ ] **`v1.3.0` — Performance & Ecosystem:** сравнительные бенчмарки против Prowlarr и Jackett, клиентские SDK (TypeScript, Python, Rust), публичный каталог YAML-адаптеров.

@@ -1,6 +1,6 @@
 # API-архитектура OpenStream TWS
 
-> **Версия:** `1.0.0` (Stable API)  
+> **Версия:** `1.1.0` (Stable API + Reliable Monitoring)  
 > **OpenAPI 3.1:** `GET /api/tws/v1/openapi.json`
 
 ## 1. Аутентификация и права (Scopes)
@@ -13,11 +13,11 @@
 
 ## 2. OpenStream TWS Native API v1 (Stable)
 
-- `GET /api/tws/v1/search` — структурированный поиск с `openstream-release-parser` v2.0, фильтрами (`quality`, `hdr`, `source`, `audio`, `studio`, `subtitles`, `season`, `only_video`, `min_seeders`, `min_size_gb`, `max_size_gb`, `sort`, `limit`, `bypass_cache`), дедупликацией по `infoHash` (`dedupe=true`, `duplicateCount`, `altIndexers`), стабильным `releaseId` и флагом `partial`. Неизвестные `trackers` → `400 Bad Request`; отключённые трекеры исключены; `bypass_cache` не обходит cooldown.
+- `GET /api/tws/v1/search` — структурированный поиск с `openstream-release-parser` v2.0, фильтрами (`quality`, `hdr`, `source`, `audio`, `studio`, `subtitles`, `season`, `only_video`, `min_seeders`, `min_size_gb`, `max_size_gb`, `sort`, `limit`, `bypass_cache`), дедупликацией по `infoHash` (`dedupe=true`, `duplicateCount`, `altIndexers`), раздельными `listingId` / `contentId` (обратно совместимый `releaseId`) и флагом `partial`. Неизвестные `trackers` → `400 Bad Request`; отключённые трекеры исключены; `bypass_cache` не обходит cooldown.
 - `GET /api/tws/v1/search/stream` — SSE Streaming Search (`event: tracker`, `event: done`).
 - `GET /api/tws/v1/trackers` — список трекеров, `capabilities` и live `AccessState` телеметрия.
 - `GET /api/tws/v1/parse?title=...` — разбор названия раздачи (`openstream-release-parser` v2.0).
-- `GET /api/tws/v1/changes?cursor=0&limit=100` — автономная инкрементальная лента изменений из SQLite WAL (`release.created`, `release.updated`, `release.episodes_added`, `release.infohash_changed`), наполняемая `TrackerFeedEngine` и поисками.
+- `GET /api/tws/v1/changes?cursor=0&limit=100` — автономная инкрементальная лента изменений из SQLite WAL (`release.created`, `release.updated`, `release.episodes_added`, `release.infohash_changed` с полями `listingId`, `contentId`, `revision`, `previousInfoHash`), наполняемая `TrackerFeedEngine` (`fetch_latest()`) и поисками.
 - `GET /api/tws/v1/recent?limit=50` и `GET /api/tws/v1/rss?limit=50` — свежие раздачи (JSON и RSS 2.0).
 - `GET /api/tws/v1/openapi.json` — полная спецификация OpenAPI 3.1.
 
@@ -39,7 +39,7 @@
 
 Требует `HttpOnly; SameSite=Strict` cookie-сессию + `X-CSRF-Token` на мутирующие запросы:
 - Сессии: `POST /login`, `POST /logout`, `GET /me`, `POST /sessions/revoke-all`.
-- Обзор и трекеры: `GET /overview`, `GET /trackers`, `PATCH /trackers/{id}` (с мастером нормализации Cookie из cURL/JSON/Header и `external_gateway_url`), `POST /trackers/{id}/test`, `POST /trackers/{id}/relogin`, `POST /trackers/{id}/reset`, `POST /trackers/{id}/diagnose`.
-- Автономный мониторинг и Webhooks: `POST /feed/run`, `GET/POST /webhooks`, `PATCH/DELETE /webhooks/{id}`, `POST /webhooks/{id}/test`.
+- Обзор и трекеры: `GET /overview`, `GET /trackers`, `PATCH /trackers/{id}` (мастер нормализации Cookie, `external_gateway_url` + `external_gateway_token`, `feed_interval_secs`, автоматическая инвалидация поискового кэша), `POST /trackers/{id}/test`, `POST /trackers/{id}/relogin`, `POST /trackers/{id}/reset`, `POST /trackers/{id}/diagnose` (проверка главной, поиска и External Gateway).
+- Автономный мониторинг и Webhooks (SQLite Outbox): `POST /feed/run`, `GET/POST /webhooks`, `PATCH/DELETE /webhooks/{id}`, `POST /webhooks/{id}/test`, `GET /webhooks/deliveries`, `POST /webhooks/deliveries/{id}/retry`.
 - Декларативные YAML-адаптеры (Hot-Reload): `GET /adapters/catalog`, `GET/POST /adapters`, `DELETE /adapters/{slug}`, `POST /adapters/reload`.
 - Ключи, кэш, логи: `GET/POST /api/admin/api-keys`, `POST /api-keys/{id}/reveal`, `DELETE /api-keys/{id}`, `POST /cache/clear`, `GET /logs`.

@@ -298,6 +298,37 @@ pub async fn read_body_limited(
     Ok(buf)
 }
 
+/// Потоковое чтение первых `max_bytes` байт HTTP-ответа без ошибки при превышении.
+/// Возвращает `(bytes, truncated)` — используется в диагностике и при разборе HTML-ошибок,
+/// чтобы страницы больше лимита не превращались в пустую строку.
+pub async fn read_body_prefix(
+    mut resp: Response,
+    max_bytes: usize,
+) -> Result<(Vec<u8>, bool), TransportError> {
+    let cap = max_bytes.min(256 * 1024);
+    let mut buf = Vec::with_capacity(cap.min(32 * 1024));
+    let mut truncated = false;
+
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| TransportError::from_reqwest(&e))?
+    {
+        let remaining = max_bytes.saturating_sub(buf.len());
+        if remaining == 0 {
+            truncated = true;
+            break;
+        }
+        if chunk.len() > remaining {
+            buf.extend_from_slice(&chunk[..remaining]);
+            truncated = true;
+            break;
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok((buf, truncated))
+}
+
 /// Полная структурная и семантическая валидация `.torrent` файла (BEP-3 / BEP-52):
 /// - корневой элемент — bencode-словарь (`d...e`) без лишнего хвоста;
 /// - значение ключа `info` — bencode-словарь, содержащий:
@@ -547,5 +578,32 @@ mod tests {
         assert!(host_matches_mirrors("dl.rutracker.org", &hosts));
         assert!(!host_matches_mirrors("evil-rutor.info", &hosts));
         assert!(!host_matches_mirrors("127.0.0.1", &hosts));
+    }
+
+    #[tokio::test]
+    async fn read_body_prefix_truncates_large_pages_without_dropping_body() {
+        use axum::routing::get;
+        use axum::Router;
+
+        let big = format!("<html><body>{}</body></html>", "A".repeat(120 * 1024));
+        let big_clone = big.clone();
+        let app = Router::new().route("/big", get(move || async move { big_clone.clone() }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let resp = Client::new()
+            .get(format!("http://{addr}/big"))
+            .send()
+            .await
+            .unwrap();
+        let (bytes, truncated) = read_body_prefix(resp, 64 * 1024).await.unwrap();
+        assert!(truncated);
+        assert_eq!(bytes.len(), 64 * 1024);
+        assert!(String::from_utf8_lossy(&bytes).starts_with("<html><body>AAAA"));
+
+        srv.abort();
     }
 }

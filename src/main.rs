@@ -86,7 +86,7 @@ async fn main() -> anyhow::Result<()> {
     )?);
 
     let history = Arc::new(ReleaseHistoryStore::open(&config.data_dir)?);
-    let webhooks = WebhookDispatcher::spawn(Arc::clone(&store));
+    let webhooks = WebhookDispatcher::spawn(Arc::clone(&store), Arc::clone(&history));
 
     let engine = Arc::new(SearchEngine::new(
         Arc::clone(&store),
@@ -99,7 +99,12 @@ async fn main() -> anyhow::Result<()> {
         config.search_max_concurrency,
     ));
 
-    let feed = TrackerFeedEngine::spawn(Arc::clone(&engine), config.feed_interval_secs);
+    let feed = TrackerFeedEngine::spawn(
+        Arc::clone(&engine),
+        Arc::clone(&store),
+        Arc::clone(&history),
+        config.feed_interval_secs,
+    );
 
     engine
         .push_log(

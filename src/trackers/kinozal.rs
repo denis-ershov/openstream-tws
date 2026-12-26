@@ -5,9 +5,9 @@ use scraper::{Html, Selector};
 use crate::encoding::{decode_html, encode_form_body, encode_query_component, TrackerEncoding};
 use crate::models::{DownloadArtifact, SearchRequest, TrackerConfig, TrackerRelease};
 use crate::trackers::{
-    auth_headers, default_download, extract_info_hash, extract_set_cookies, fetch_html_checked,
-    infer_video_categories, parse_size_bytes, parse_u32, resolve_url, BoxFuture, TrackerAdapter,
-    TrackerAuthContext,
+    auth_headers, default_download, extract_info_hash, extract_set_cookies,
+    infer_video_categories, parse_size_bytes, parse_u32, resolve_url, transport_get_html,
+    BoxFuture, TrackerAdapter, TrackerAuthContext,
 };
 use crate::transport::{read_body_limited, AccessState, TransportError, MAX_HTML_BYTES};
 
@@ -70,13 +70,8 @@ impl TrackerAdapter for KinozalAdapter {
             let base = base_url.trim_end_matches('/');
             let q = encode_query_component(req.query.trim(), TrackerEncoding::Windows1251);
             let url = format!("{base}/browse.php?s={q}&g=0&c=0&v=0&d=0&w=0&t=0&f=0");
-            let resp = client
-                .get(&url)
-                .headers(auth_headers(auth))
-                .send()
-                .await
-                .map_err(|e| TransportError::from_reqwest(&e))?;
-            let html_text = fetch_html_checked(resp, cfg, TrackerEncoding::Windows1251).await?;
+            let html_text =
+                transport_get_html(client, &url, cfg, auth, TrackerEncoding::Windows1251).await?;
             Ok(parse_kinozal_html(&html_text, base, cfg))
         })
     }

@@ -1,19 +1,17 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use reqwest::header::CONTENT_TYPE;
 use reqwest::Client;
 use scraper::{Html, Selector};
 use serde::{Deserialize, Serialize};
 
-use crate::encoding::{encode_form_body, encode_query_component, TrackerEncoding};
+use crate::encoding::{encode_query_component, TrackerEncoding};
 use crate::models::{SearchRequest, TrackerCapabilities, TrackerConfig, TrackerRelease};
 use crate::security::validate_mirror_url;
 use crate::trackers::{
-    auth_headers, extract_info_hash, fetch_html_checked, infer_video_categories, parse_size_bytes,
-    parse_u32, resolve_url, BoxFuture, TrackerAdapter, TrackerAuthContext,
+    extract_info_hash, infer_video_categories, parse_size_bytes, parse_u32, resolve_url,
+    transport_get_html, transport_post_form_html, BoxFuture, TrackerAdapter, TrackerAuthContext,
 };
-use crate::transport::TransportError;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeclarativeSelectors {
@@ -49,6 +47,9 @@ pub struct DeclarativeTrackerSpec {
     pub method: String,
     /// Шаблон пути поиска относительно зеркала: например `/search?q={query}`
     pub search_path: String,
+    /// Опциональный путь ленты свежих раздач для Feed Engine (например `/latest`).
+    #[serde(default)]
+    pub latest_path: Option<String>,
     #[serde(default)]
     pub form_fields: HashMap<String, String>,
     #[serde(default)]
@@ -129,6 +130,7 @@ impl DeclarativeTrackerSpec {
             allow_insecure_tls: self.allow_insecure_tls,
             timeout_secs: self.timeout_secs.clamp(3, 60),
             rate_limit_per_min: self.rate_limit_per_min.clamp(5, 300),
+            feed_interval_secs: None,
             external_gateway_url: None,
             external_gateway_token_enc: None,
             username: None,
@@ -368,8 +370,9 @@ impl TrackerAdapter for DeclarativeAdapter {
                 .replace("{imdb}", &imdb_enc);
             let url = resolve_url(base, &path);
 
-            let resp = if self.spec.method.eq_ignore_ascii_case("POST") {
-                let mut pairs: Vec<(String, String)> = Vec::with_capacity(self.spec.form_fields.len());
+            let html_text = if self.spec.method.eq_ignore_ascii_case("POST") {
+                let mut pairs: Vec<(String, String)> =
+                    Vec::with_capacity(self.spec.form_fields.len());
                 for (k, v) in &self.spec.form_fields {
                     let rendered = v
                         .replace("{query}", req.query.trim())
@@ -378,30 +381,50 @@ impl TrackerAdapter for DeclarativeAdapter {
                 }
                 let refs: Vec<(&str, &str)> =
                     pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-                let body = encode_form_body(&refs, enc);
-                let mut headers = auth_headers(auth);
-                headers.insert(
-                    CONTENT_TYPE,
-                    "application/x-www-form-urlencoded".parse().unwrap(),
-                );
-                client
-                    .post(&url)
-                    .headers(headers)
-                    .body(body)
-                    .send()
-                    .await
-                    .map_err(|e| TransportError::from_reqwest(&e))?
+                transport_post_form_html(client, &url, &refs, cfg, auth, enc).await?
             } else {
-                client
-                    .get(&url)
-                    .headers(auth_headers(auth))
-                    .send()
-                    .await
-                    .map_err(|e| TransportError::from_reqwest(&e))?
+                transport_get_html(client, &url, cfg, auth, enc).await?
             };
 
-            let html_text = fetch_html_checked(resp, cfg, enc).await?;
             Ok(parse_declarative_html(&html_text, base, cfg, &self.spec.selectors))
+        })
+    }
+
+    fn fetch_latest<'a>(
+        &'a self,
+        client: &'a Client,
+        base_url: &'a str,
+        cfg: &'a TrackerConfig,
+        auth: &'a TrackerAuthContext,
+        limit: usize,
+    ) -> BoxFuture<'a, anyhow::Result<Vec<TrackerRelease>>> {
+        Box::pin(async move {
+            if let Some(ref latest_path) = self.spec.latest_path {
+                let base = base_url.trim_end_matches('/');
+                let enc = self.spec.tracker_encoding();
+                let url = resolve_url(base, latest_path);
+                let html_text = transport_get_html(client, &url, cfg, auth, enc).await?;
+                let mut items = parse_declarative_html(&html_text, base, cfg, &self.spec.selectors);
+                if limit > 0 && items.len() > limit {
+                    items.truncate(limit);
+                }
+                return Ok(items);
+            }
+            let req = SearchRequest {
+                query: String::new(),
+                imdb_id: None,
+                categories: Vec::new(),
+                indexer_ids: Some(vec![cfg.id]),
+                include_disabled: true,
+                ignore_cooldown: false,
+                limit,
+                bypass_cache: true,
+            };
+            let mut items = self.search(client, base_url, cfg, auth, &req).await?;
+            if limit > 0 && items.len() > limit {
+                items.truncate(limit);
+            }
+            Ok(items)
         })
     }
 }

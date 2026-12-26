@@ -14,7 +14,7 @@ use tokio_stream::StreamExt;
 
 use crate::api::AppState;
 use crate::engine::StreamSearchEvent;
-use crate::history::compute_stable_release_id;
+use crate::history::{compute_content_id, compute_listing_id};
 use crate::models::{SearchRequest, TrackerRelease, TrackerSearchDiagnostic};
 use crate::parser::{parse_release_metadata, DynamicRange, ReleaseMetadata};
 
@@ -59,6 +59,9 @@ pub struct TwsFilterParams {
 #[serde(rename_all = "camelCase")]
 pub struct TwsReleaseDto {
     pub release_id: String,
+    pub listing_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content_id: Option<String>,
     pub title: String,
     pub guid: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -227,7 +230,9 @@ pub fn filter_and_enrich(
                 }
             }
 
-            let release_id = compute_stable_release_id(&rel);
+            let listing_id = compute_listing_id(&rel);
+            let content_id = compute_content_id(&rel);
+            let release_id = listing_id.clone();
             let dl_target = rel.download_target.as_deref().unwrap_or(&rel.guid);
             let download_url = if dl_target.starts_with("magnet:") {
                 None
@@ -250,6 +255,8 @@ pub fn filter_and_enrich(
 
             Some(TwsReleaseDto {
                 release_id,
+                listing_id,
+                content_id,
                 title: rel.title,
                 guid: rel.guid,
                 info_url: rel.info_url,
@@ -842,7 +849,9 @@ mod tests {
         assert_eq!(res[0].seeders, 320);
         assert_eq!(res[0].duplicate_count, 2);
         assert_eq!(res[0].alt_indexers, vec!["RuTor".to_string()]);
-        assert_eq!(res[0].release_id, format!("btih:{hash}"));
+        assert!(res[0].listing_id.starts_with("tws:"));
+        assert_eq!(res[0].release_id, res[0].listing_id);
+        assert_eq!(res[0].content_id.as_deref(), Some(format!("btih:{hash}").as_str()));
     }
 
     #[test]
