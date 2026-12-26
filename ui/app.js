@@ -12,6 +12,15 @@ const I18N = {
     'tabs.trackers': 'Трекеры',
     'tabs.clients': 'API и клиенты',
     'tabs.system': 'Система и безопасность',
+    'theme.groupLabel': 'Тема оформления',
+    'theme.system': 'Как в системе',
+    'theme.systemLight': 'Как в системе (сейчас светлая)',
+    'theme.systemDark': 'Как в системе (сейчас тёмная)',
+    'theme.light': 'Светлая тема',
+    'theme.dark': 'Тёмная тема',
+    'trackers.toggleLabel': 'Включить или выключить трекер {name}',
+    'toast.trackerEnabled': 'Трекер «{name}» включён',
+    'toast.trackerDisabled': 'Трекер «{name}» выключен',
     'actions.clearCache': 'Сбросить кэш',
     'actions.logout': 'Выйти',
     'actions.copy': 'Копировать',
@@ -161,6 +170,15 @@ const I18N = {
     'tabs.trackers': 'Trackers',
     'tabs.clients': 'API & Clients',
     'tabs.system': 'System & Security',
+    'theme.groupLabel': 'Color theme',
+    'theme.system': 'System default',
+    'theme.systemLight': 'System default (currently light)',
+    'theme.systemDark': 'System default (currently dark)',
+    'theme.light': 'Light theme',
+    'theme.dark': 'Dark theme',
+    'trackers.toggleLabel': 'Toggle tracker {name}',
+    'toast.trackerEnabled': 'Tracker "{name}" enabled',
+    'toast.trackerDisabled': 'Tracker "{name}" disabled',
     'actions.clearCache': 'Clear cache',
     'actions.logout': 'Sign out',
     'actions.copy': 'Copy',
@@ -320,7 +338,15 @@ function applyI18n() {
   $$('[data-i18n-placeholder]').forEach((el) => {
     el.placeholder = t(el.dataset.i18nPlaceholder);
   });
+  $$('[data-i18n-title]').forEach((el) => {
+    el.title = t(el.dataset.i18nTitle);
+  });
+  $$('[data-i18n-aria]').forEach((el) => {
+    el.setAttribute('aria-label', t(el.dataset.i18nAria));
+  });
   $$('.lang-btn').forEach((b) => b.classList.toggle('active', b.dataset.lang === lang));
+  updateThemeButtons();
+  updatePageTitle(currentTab);
   if (state.overview) {
     renderTrackers();
     renderClients();
@@ -328,6 +354,112 @@ function applyI18n() {
     if (state.lastSearch) renderSearchOutcome(state.lastSearch);
   }
 }
+
+// --- Theme management (Modern Web Guidance: meta color-scheme + light-dark()) ---
+const systemDarkMq = window.matchMedia('(prefers-color-scheme: dark)');
+
+function getStoredTheme() {
+  try {
+    const v = localStorage.getItem('color-scheme');
+    return v === 'light' || v === 'dark' ? v : 'system';
+  } catch {
+    return 'system';
+  }
+}
+
+function applyTheme(mode, persist = true) {
+  const meta = document.querySelector('meta[name="color-scheme"]');
+  const normalized = mode === 'light' || mode === 'dark' ? mode : 'system';
+  if (meta) {
+    meta.content = normalized === 'system' ? 'light dark' : normalized;
+  }
+  if (persist) {
+    try {
+      if (normalized === 'system') {
+        localStorage.removeItem('color-scheme');
+      } else {
+        localStorage.setItem('color-scheme', normalized);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }
+  updateThemeButtons(normalized);
+}
+
+function updateThemeButtons(forcedMode) {
+  const mode = forcedMode || getStoredTheme();
+  const sysTitle = systemDarkMq.matches ? t('theme.systemDark') : t('theme.systemLight');
+  $$('.theme-btn').forEach((btn) => {
+    const val = btn.dataset.themeVal;
+    const active = val === mode;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', String(active));
+    if (val === 'system') {
+      btn.title = sysTitle;
+      btn.setAttribute('aria-label', sysTitle);
+    } else if (val === 'light') {
+      btn.title = t('theme.light');
+      btn.setAttribute('aria-label', t('theme.light'));
+    } else if (val === 'dark') {
+      btn.title = t('theme.dark');
+      btn.setAttribute('aria-label', t('theme.dark'));
+    }
+  });
+}
+
+systemDarkMq.addEventListener('change', () => updateThemeButtons());
+window.addEventListener('storage', (e) => {
+  if (e.key === 'color-scheme') {
+    applyTheme(getStoredTheme(), false);
+  }
+});
+
+// --- URL Routing (/search, /trackers, /clients, /system) ---
+const VALID_TABS = ['search', 'trackers', 'clients', 'system'];
+let currentTab = 'search';
+
+function tabFromPath(pathname) {
+  const seg = (pathname || '/').replace(/^\/+|\/+$/g, '').split('/')[0].toLowerCase();
+  if (seg === 'logs') return 'system';
+  return VALID_TABS.includes(seg) ? seg : 'search';
+}
+
+function updatePageTitle(tabName) {
+  const label = t(`tabs.${tabName}`);
+  document.title = `${label} — OpenStream TWS`;
+}
+
+function switchTab(tabName, opts = {}) {
+  const target = VALID_TABS.includes(tabName) ? tabName : 'search';
+  currentTab = target;
+  $$('.tab').forEach((el) => {
+    const isActive = el.dataset.tab === target;
+    el.classList.toggle('active', isActive);
+    if (isActive) {
+      el.setAttribute('aria-current', 'page');
+    } else {
+      el.removeAttribute('aria-current');
+    }
+  });
+  $$('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === `tab-${target}`));
+  updatePageTitle(target);
+
+  if (opts.push !== false) {
+    const nextUrl = target === 'search' ? `/search${opts.search || ''}` : `/${target}`;
+    if (window.location.pathname + window.location.search !== nextUrl) {
+      history.pushState({ tab: target }, '', nextUrl);
+    }
+  }
+}
+
+window.addEventListener('popstate', () => {
+  const tab = tabFromPath(window.location.pathname);
+  switchTab(tab, { push: false });
+  if (tab === 'search') {
+    restoreSearchFromUrl(true);
+  }
+});
 
 let state = {
   csrfToken: null,
@@ -387,11 +519,6 @@ function showApp() {
   $('#app-view').classList.remove('hidden');
 }
 
-function switchTab(tabName) {
-  $$('.tab').forEach((el) => el.classList.toggle('active', el.dataset.tab === tabName));
-  $$('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === `tab-${tabName}`));
-}
-
 async function loadAll() {
   const [overview, apiKeys, logs] = await Promise.all([
     api('/api/admin/overview'),
@@ -441,10 +568,23 @@ function renderTrackers() {
       : t('trackers.authPublic');
     const tlsHint = tr.allow_insecure_tls ? ` · ${t('trackers.tlsDisabled')}` : '';
     return `
-      <div class="card tracker-card">
+      <div class="card tracker-card${tr.enabled ? '' : ' is-disabled'}">
         <div class="tracker-head">
           <strong>#${tr.id} ${esc(tr.name)}</strong>
-          <span class="badge ${cls}">${esc(t(`health.${st}`))}</span>
+          <div class="tracker-head-right">
+            <span class="badge ${cls}">${esc(t(`health.${st}`))}</span>
+            <label class="switch-wrap" title="${esc(t('trackers.toggleLabel', { name: tr.name }))}">
+              <input
+                type="checkbox"
+                switch
+                role="switch"
+                class="tws-switch"
+                data-toggle-tracker="${tr.id}"
+                aria-label="${esc(t('trackers.toggleLabel', { name: tr.name }))}"
+                ${tr.enabled ? 'checked' : ''}
+              />
+            </label>
+          </div>
         </div>
         <div class="tracker-meta">
           <div>${t('trackers.status')}: <b>${tr.enabled ? t('trackers.enabled') : t('trackers.disabled')}</b> · ${t('trackers.auth')}: ${authText}</div>
@@ -460,9 +600,29 @@ function renderTrackers() {
       </div>`;
   }).join('');
 
+  $$('[data-toggle-tracker]').forEach((cb) => cb.onchange = () => toggleTrackerEnabled(Number(cb.dataset.toggleTracker), cb));
   $$('[data-edit]').forEach((b) => b.onclick = () => openEditModal(Number(b.dataset.edit)));
   $$('[data-test]').forEach((b) => b.onclick = () => testTracker(Number(b.dataset.test), b));
   $$('[data-relogin]').forEach((b) => b.onclick = () => reloginTracker(Number(b.dataset.relogin), b));
+}
+
+async function toggleTrackerEnabled(id, checkbox) {
+  const tr = state.trackers.find((x) => x.id === id);
+  const nextEnabled = checkbox.checked;
+  checkbox.disabled = true;
+  try {
+    await api(`/api/admin/trackers/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ enabled: nextEnabled }),
+    });
+    toast(t(nextEnabled ? 'toast.trackerEnabled' : 'toast.trackerDisabled', { name: tr?.name || `#${id}` }));
+    await loadAll();
+  } catch (e) {
+    checkbox.checked = !nextEnabled;
+    toast(e.message);
+  } finally {
+    checkbox.disabled = false;
+  }
 }
 
 function openEditModal(id) {
@@ -700,6 +860,10 @@ function renderSearchOutcome(outcome) {
 }
 
 // Event wiring
+$$('.theme-btn').forEach((b) => {
+  b.onclick = () => applyTheme(b.dataset.themeVal, true);
+});
+
 $$('.lang-btn').forEach((b) => {
   b.onclick = () => {
     lang = b.dataset.lang === 'en' ? 'en' : 'ru';
@@ -708,11 +872,16 @@ $$('.lang-btn').forEach((b) => {
   };
 });
 
-$$('.tab').forEach((tab) => {
-  tab.onclick = () => switchTab(tab.dataset.tab);
+$$('[data-nav]').forEach((link) => {
+  link.onclick = (e) => {
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
+      return;
+    }
+    e.preventDefault();
+    switchTab(link.dataset.nav, { push: true });
+  };
 });
 
-$('#btn-open-security').onclick = () => switchTab('logs');
 $('#logs-filter').onchange = () => {
   if (state.overview) renderSystem(state.overview, state.logs);
 };
@@ -769,8 +938,7 @@ $('#btn-clear-cache').onclick = async () => {
 $('#btn-refresh-trackers').onclick = () => loadAll();
 $('#btn-refresh-logs').onclick = () => loadAll();
 
-$('#search-form').onsubmit = async (e) => {
-  e.preventDefault();
+async function executeSearch(syncUrl = true) {
   const q = $('#search-q').value.trim();
   const imdb = $('#search-imdb').value.trim();
   if (!q && !imdb) return;
@@ -787,12 +955,23 @@ $('#search-form').onsubmit = async (e) => {
     if ($('#f-audio').value) params.set('audio', $('#f-audio').value);
     if ($('#f-studio').value.trim()) params.set('studio', $('#f-studio').value.trim());
     if ($('#f-tracker').value) params.set('trackers', $('#f-tracker').value);
-    if ($('#f-sort').value) params.set('sort', $('#f-sort').value);
+    if ($('#f-sort').value && $('#f-sort').value !== 'seeders') params.set('sort', $('#f-sort').value);
     if ($('#f-min-seeders').value) params.set('min_seeders', $('#f-min-seeders').value);
     if ($('#f-subtitles').checked) params.set('subtitles', 'true');
-    if ($('#f-only-video').checked) params.set('only_video', 'true');
+    if (!$('#f-only-video').checked) params.set('only_video', 'false');
 
-    const outcome = await api(`/api/admin/search?${params.toString()}`);
+    if (syncUrl) {
+      const qs = params.toString();
+      const targetUrl = qs ? `/search?${qs}` : '/search';
+      if (window.location.pathname + window.location.search !== targetUrl) {
+        history.replaceState({ tab: 'search' }, '', targetUrl);
+      }
+    }
+
+    const apiParams = new URLSearchParams(params);
+    if ($('#f-only-video').checked) apiParams.set('only_video', 'true');
+    if ($('#f-sort').value) apiParams.set('sort', $('#f-sort').value);
+    const outcome = await api(`/api/admin/search?${apiParams.toString()}`);
     renderSearchOutcome(outcome);
   } catch (err) {
     toast(err.message);
@@ -800,6 +979,32 @@ $('#search-form').onsubmit = async (e) => {
     btn.disabled = false;
     btn.textContent = t('search.submit');
   }
+}
+
+function restoreSearchFromUrl(autoRun = false) {
+  const sp = new URLSearchParams(window.location.search);
+  const q = sp.get('q') || '';
+  const imdb = sp.get('imdb_id') || '';
+  $('#search-q').value = q;
+  $('#search-imdb').value = imdb;
+  $('#search-bypass').checked = sp.get('bypass_cache') === 'true';
+  $('#f-quality').value = sp.get('quality') || '';
+  $('#f-hdr').value = sp.get('hdr') || '';
+  $('#f-audio').value = sp.get('audio') || '';
+  $('#f-studio').value = sp.get('studio') || '';
+  $('#f-tracker').value = sp.get('trackers') || '';
+  $('#f-sort').value = sp.get('sort') || 'seeders';
+  $('#f-min-seeders').value = sp.get('min_seeders') || '';
+  $('#f-subtitles').checked = sp.get('subtitles') === 'true';
+  $('#f-only-video').checked = sp.get('only_video') !== 'false';
+  if (autoRun && (q || imdb)) {
+    executeSearch(false);
+  }
+}
+
+$('#search-form').onsubmit = async (e) => {
+  e.preventDefault();
+  await executeSearch(true);
 };
 
 $('#tracker-form').onsubmit = async (e) => {
@@ -858,6 +1063,9 @@ $('#btn-copy-new-key').onclick = () => {
 };
 
 // Bootstrap
+applyTheme(getStoredTheme(), false);
+const initialTab = tabFromPath(window.location.pathname);
+switchTab(initialTab, { push: false });
 applyI18n();
 (async () => {
   try {
@@ -865,6 +1073,9 @@ applyI18n();
     state.csrfToken = me.csrfToken;
     showApp();
     await loadAll();
+    if (currentTab === 'search') {
+      restoreSearchFromUrl(true);
+    }
   } catch {
     showLogin();
   }

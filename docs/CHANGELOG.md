@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-26 · v0.2.1 · URL-навигация Admin UI, тогл трекеров и темы (Light / Dark / System)
+
+- Изменённые и добавленные файлы: `ui/theme-init.js`, `ui/index.html`, `ui/app.css`, `ui/app.js`, `Cargo.toml`, `docs/CHANGELOG.md`.
+- **URL-ссылки на все разделы:** вкладки админки переведены на семантические `<a href>` ссылки (`/search`, `/trackers`, `/clients`, `/system`) с `aria-current="page"`, поддержкой `history.pushState`/`popstate`, средним кликом/новой вкладкой, динамическим `document.title` и сохранением фильтров поиска в query-параметрах `/search?q=...`.
+- **Тогл включения/выключения на карточках трекеров:** добавлен доступный переключатель `<input type="checkbox" switch role="switch">` прямо в шапке каждой карточки трекера с мгновенным сохранением через `PATCH /api/admin/trackers/{id}` и откатом при ошибке.
+- **Светлая и тёмная тема с синхронизацией системы:** реализованы 3 режима (`Система` / `Светлая` / `Тёмная`) через `<meta name="color-scheme" content="light dark">`, CSS `light-dark()`, CSP-совместимый `ui/theme-init.js` (без FOUC и без inline-скриптов) и синхронизацию между вкладками через `storage` event.
+
 ## 2026-12-26 · v0.2.0 · TWS Native API v1, парсер метаданных, локализация Admin UI (RU/EN) и усиление безопасности
 
 - Изменённые и добавленные файлы: `src/parser.rs`, `src/security.rs`, `src/api/tws.rs`, `src/api/mod.rs`, `src/api/admin.rs`, `src/api/prowlarr.rs`, `src/config.rs`, `src/models.rs`, `src/storage.rs`, `src/main.rs`, `ui/index.html`, `ui/app.js`, `ui/app.css`, `.env.example`, `README.md`, `docs/ARCHITECTURE.md`, `docs/API_ARCHITECTURE.md`, `docs/CHANGELOG.md`.

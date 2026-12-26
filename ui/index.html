@@ -3,7 +3,9 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="light dark" />
   <title>OpenStream TWS — Admin</title>
+  <script src="/theme-init.js"></script>
   <link rel="stylesheet" href="/app.css" />
 </head>
 <body>
@@ -17,9 +19,16 @@
             <p class="muted" data-i18n="login.subtitle">Лёгкий Rust-шлюз к торрент-трекерам</p>
           </div>
         </div>
-        <div class="lang-switch" role="group" aria-label="Language">
-          <button type="button" class="lang-btn" data-lang="ru">RU</button>
-          <button type="button" class="lang-btn" data-lang="en">EN</button>
+        <div class="head-controls">
+          <div class="segmented theme-switch" role="group" data-i18n-aria="theme.groupLabel" aria-label="Тема оформления">
+            <button type="button" class="seg-btn theme-btn" data-theme-val="system" data-i18n-title="theme.system" title="Как в системе" aria-pressed="true">◐</button>
+            <button type="button" class="seg-btn theme-btn" data-theme-val="light" data-i18n-title="theme.light" title="Светлая" aria-pressed="false">☀</button>
+            <button type="button" class="seg-btn theme-btn" data-theme-val="dark" data-i18n-title="theme.dark" title="Тёмная" aria-pressed="false">☾</button>
+          </div>
+          <div class="segmented lang-switch" role="group" aria-label="Language">
+            <button type="button" class="seg-btn lang-btn" data-lang="ru">RU</button>
+            <button type="button" class="seg-btn lang-btn" data-lang="en">EN</button>
+          </div>
         </div>
       </div>
       <label class="field">
@@ -38,23 +47,28 @@
 
   <div id="app-view" class="app-shell hidden">
     <header class="topbar">
-      <div class="brand">
+      <a class="brand brand-link" href="/search" data-nav="search">
         <span class="brand-dot"></span>
         <div>
           <strong>OpenStream TWS</strong>
-          <span id="app-version" class="badge muted-badge">v0.1.0</span>
+          <span id="app-version" class="badge muted-badge">v0.2.1</span>
         </div>
-      </div>
-      <nav class="tabs" role="tablist">
-        <button class="tab active" data-tab="search" type="button" data-i18n="tabs.search">Поиск</button>
-        <button class="tab" data-tab="trackers" type="button" data-i18n="tabs.trackers">Трекеры</button>
-        <button class="tab" data-tab="clients" type="button" data-i18n="tabs.clients">API и клиенты</button>
-        <button class="tab" data-tab="logs" type="button" data-i18n="tabs.system">Система и безопасность</button>
+      </a>
+      <nav class="tabs" aria-label="Основная навигация">
+        <a class="tab active" href="/search" data-tab="search" data-nav="search" aria-current="page" data-i18n="tabs.search">Поиск</a>
+        <a class="tab" href="/trackers" data-tab="trackers" data-nav="trackers" data-i18n="tabs.trackers">Трекеры</a>
+        <a class="tab" href="/clients" data-tab="clients" data-nav="clients" data-i18n="tabs.clients">API и клиенты</a>
+        <a class="tab" href="/system" data-tab="system" data-nav="system" data-i18n="tabs.system">Система и безопасность</a>
       </nav>
       <div class="topbar-actions">
-        <div class="lang-switch" role="group" aria-label="Language">
-          <button type="button" class="lang-btn" data-lang="ru">RU</button>
-          <button type="button" class="lang-btn" data-lang="en">EN</button>
+        <div class="segmented theme-switch" role="group" data-i18n-aria="theme.groupLabel" aria-label="Тема оформления">
+          <button type="button" class="seg-btn theme-btn" data-theme-val="system" data-i18n-title="theme.system" title="Как в системе" aria-pressed="true">◐</button>
+          <button type="button" class="seg-btn theme-btn" data-theme-val="light" data-i18n-title="theme.light" title="Светлая" aria-pressed="false">☀</button>
+          <button type="button" class="seg-btn theme-btn" data-theme-val="dark" data-i18n-title="theme.dark" title="Тёмная" aria-pressed="false">☾</button>
+        </div>
+        <div class="segmented lang-switch" role="group" aria-label="Language">
+          <button type="button" class="seg-btn lang-btn" data-lang="ru">RU</button>
+          <button type="button" class="seg-btn lang-btn" data-lang="en">EN</button>
         </div>
         <button id="btn-clear-cache" class="btn btn-secondary" type="button" data-i18n="actions.clearCache">Сбросить кэш</button>
         <button id="btn-logout" class="btn btn-ghost" type="button" data-i18n="actions.logout">Выйти</button>
@@ -64,7 +78,7 @@
     <div id="security-banner" class="security-banner hidden">
       <div class="security-banner-inner">
         <span id="security-banner-text"></span>
-        <button type="button" id="btn-open-security" class="btn btn-secondary btn-sm" data-i18n="security.openDetails">Подробнее</button>
+        <a href="/system" data-nav="system" id="btn-open-security" class="btn btn-secondary btn-sm" data-i18n="security.openDetails">Подробнее</a>
       </div>
     </div>
 
@@ -222,7 +236,7 @@
       </section>
 
       <!-- SYSTEM & SECURITY TAB -->
-      <section id="tab-logs" class="tab-panel">
+      <section id="tab-system" class="tab-panel">
         <div id="sys-stats" class="stats-grid"></div>
 
         <div class="card mt-16">
