@@ -69,6 +69,7 @@ img { max-inline-size: 100%; block-size: auto; }
 .muted { color: var(--muted); }
 .tiny { font-size: 12px; margin: 0; }
 .error { color: var(--err); font-size: 13px; margin: 4px 0; }
+.mt-6 { margin-top: 6px; }
 .mt-16 { margin-top: 16px; }
 .full { width: 100%; }
 
@@ -513,6 +514,26 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .warn-item.high { border-color: rgba(248, 113, 113, 0.45); color: var(--warn-high-ink); }
 .warn-item.medium { border-color: rgba(251, 191, 36, 0.45); color: var(--warn-med-ink); }
 .warn-item.low { border-color: rgba(96, 165, 250, 0.4); color: var(--warn-low-ink); }
+
+.endpoint-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.parser-bar {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+}
+@media (min-width: 640px) {
+  .parser-bar { grid-template-columns: 1fr auto; }
+}
+.parser-samples {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
 
 .logs-list {
   display: flex;

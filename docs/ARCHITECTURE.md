@@ -55,4 +55,4 @@ AniSync / Sonarr / Radarr / AI Agents (MCP) / Admin UI (RU/EN + WebMCP)
 - Workspace-структура: парсер метаданных вынесен в независимый crate `crates/openstream-release-parser` (готов к использованию в AniSync, CLI и WASM).
 - Расширяемость без пересборки: пользовательские трекеры можно описывать декларативно в `<TWS_DATA_DIR>/trackers/*.yaml` (см. [declarative-tracker.example.yaml](declarative-tracker.example.yaml)).
 - Кодировки `UTF-8` и `windows-1251` (`encoding_rs`), изолированный per-tracker `allow_insecure_tls`, per-tracker HTTP/SOCKS5 прокси.
-- Встроенный UI (`rust-embed`, `src/api/ui.rs`) использует SPA-маршрутизацию (`/search`, `/trackers`, `/clients`, `/system`), `Cache-Control: no-store` для HTML и автоматический content-hash cache-busting `?v=<version-hash>` с `immutable` для CSS/JS/SVG.
+- Встроенный UI (`rust-embed`, `src/api/ui.rs`) использует SPA-маршрутизацию (`/search`, `/trackers`, `/history`, `/parser`, `/clients`, `/system`), `Cache-Control: no-store` для HTML и автоматический content-hash cache-busting `?v=<version-hash>` с `immutable` для CSS/JS/SVG.

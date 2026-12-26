@@ -20,6 +20,7 @@
   - Стабильный `releaseId`, дедупликация по `infoHash` (`?dedupe=true`, `duplicateCount`, `altIndexers`) и SSE Streaming Search (`GET /api/tws/v1/search/stream`).
 - **Release Intelligence (SQLite WAL):** встроенное хранилище `/data/history.db`, инкрементальная лента `GET /api/tws/v1/changes?cursor=...`, `GET /api/tws/v1/recent` и `GET /api/tws/v1/rss`.
 - **Extensibility, Observability & AI:** декларативные YAML-адаптеры (`<TWS_DATA_DIR>/trackers/*.yaml`), `GET /api/tws/v1/openapi.json`, Prometheus `GET /metrics`, JSON-RPC 2.0 MCP Server (`POST /mcp`) и feature-detected WebMCP в Admin UI.
+- **Admin UI и доступность всех адресов из меню (`v0.3.0`):** добавлены разделы **«История»** (`/history` — события SQLite WAL + недавние раздачи + RSS/JSON ссылки), **«Парсер»** (`/parser` — интерактивная песочница `openstream-release-parser v2.0` с примерами и JSON) и панель прямых ссылок на все эндпоинты (`/api/tws/v1/openapi.json`, `/metrics`, `/healthz`, `/ping`, `/api/tws/v1/rss`, `/api/tws/v1/changes`, `/api/tws/v1/recent`, `/torznab/all/api?t=caps`) на вкладке **«API»** (`/clients`).
 - **CI & Docker:** `.github/workflows/ci.yml`, регрессионные HTML-фикстуры для всех 8 адаптеров, встроенный `--healthcheck` (убран `curl` из `Dockerfile`).
 - **Миграции / обратная совместимость:** все существующие эндпоинты Prowlarr, Torznab и TWS Native API v1 обратно совместимы; `history.db` создаётся автоматически при старте. В `docker-compose.yml` переменные `TWS_ADMIN_PASSWORD` и `TWS_MASTER_KEY` теперь обязательны (в production-деплое Coolify они уже заданы).
 

@@ -66,8 +66,10 @@
         <nav class="tabs" aria-label="Основная навигация">
           <a class="tab active" href="/search" data-tab="search" data-nav="search" aria-current="page" data-i18n="tabs.search">Поиск</a>
           <a class="tab" href="/trackers" data-tab="trackers" data-nav="trackers" data-i18n="tabs.trackers">Трекеры</a>
-          <a class="tab" href="/clients" data-tab="clients" data-nav="clients" data-i18n="tabs.clients">API и клиенты</a>
-          <a class="tab" href="/system" data-tab="system" data-nav="system" data-i18n="tabs.system">Система и безопасность</a>
+          <a class="tab" href="/history" data-tab="history" data-nav="history" data-i18n="tabs.history">История</a>
+          <a class="tab" href="/parser" data-tab="parser" data-nav="parser" data-i18n="tabs.parser">Парсер</a>
+          <a class="tab" href="/clients" data-tab="clients" data-nav="clients" data-i18n="tabs.clients">API</a>
+          <a class="tab" href="/system" data-tab="system" data-nav="system" data-i18n="tabs.system">Система</a>
         </nav>
 
         <div class="topbar-actions">
@@ -205,9 +207,84 @@
         <div id="trackers-grid" class="trackers-grid"></div>
       </section>
 
+      <!-- HISTORY & CHANGES TAB -->
+      <section id="tab-history" class="tab-panel">
+        <div class="section-head">
+          <h2 data-i18n="history.title">История релизов и лента изменений</h2>
+          <div class="inline-form">
+            <a href="/api/tws/v1/rss" target="_blank" rel="noreferrer" class="btn btn-secondary btn-sm" data-i18n="history.openRss">RSS 2.0 ↗</a>
+            <a href="/api/tws/v1/changes?cursor=0&limit=100" target="_blank" rel="noreferrer" class="btn btn-secondary btn-sm" data-i18n="history.openChangesJson">Changes JSON ↗</a>
+            <a href="/api/tws/v1/recent?limit=50" target="_blank" rel="noreferrer" class="btn btn-secondary btn-sm" data-i18n="history.openRecentJson">Recent JSON ↗</a>
+            <button id="btn-refresh-history" class="btn btn-primary btn-sm" type="button" data-i18n="logs.refresh">Обновить</button>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="section-head">
+              <h3 data-i18n="history.eventsTitle">События изменений (SQLite WAL)</h3>
+              <span id="history-cursor-badge" class="badge muted-badge">cursor: 0</span>
+            </div>
+            <div id="history-events-list" class="stack"></div>
+          </div>
+          <div class="card">
+            <div class="section-head">
+              <h3 data-i18n="history.recentTitle">Недавние обнаруженные раздачи</h3>
+              <span id="history-recent-count" class="badge muted-badge">0</span>
+            </div>
+            <div id="history-recent-list" class="stack"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- RELEASE PARSER PLAYGROUND TAB -->
+      <section id="tab-parser" class="tab-panel">
+        <div class="section-head">
+          <h2 data-i18n="parser.title">Парсер метаданных v2.0</h2>
+          <span class="badge accent">openstream-release-parser</span>
+        </div>
+        <form id="parser-form" class="card search-panel">
+          <div class="parser-bar">
+            <input id="parser-input" type="text" data-i18n-placeholder="parser.placeholder" placeholder="Вставьте название раздачи (например: Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.TrueHD.Atmos.7.1.DV-FLUX)" />
+            <button type="submit" class="btn btn-primary" data-i18n="parser.submit">Разобрать</button>
+          </div>
+          <div class="parser-samples">
+            <span class="muted tiny" data-i18n="parser.samples">Примеры:</span>
+            <button type="button" class="btn btn-ghost btn-sm parser-sample-btn" data-sample="Гарри Поттер / Harry Potter / S1E1-2 of 8 (2026) WEB-DL [H.265/2160p] [4K, HDR10+, DV 8.1 10-bit] Movie Dubbing, Postmodern (обновляемая)">4K DV Сериал</button>
+            <button type="button" class="btn btn-ghost btn-sm parser-sample-btn" data-sample="[SubsPlease] One Piece - 1122 (1080p) [AAC 2.0]">Аниме (абсолютная)</button>
+            <button type="button" class="btn btn-ghost btn-sm parser-sample-btn" data-sample="Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.PROPER.SDR.TrueHD.Atmos.7.1.HEVC-FLUX">BDRemux SDR Atmos</button>
+          </div>
+        </form>
+        <div id="parser-result" class="card mt-16 hidden">
+          <div class="section-head">
+            <strong id="parser-norm-title"></strong>
+            <span id="parser-confidence" class="badge ok"></span>
+          </div>
+          <div id="parser-chips" class="release-chips"></div>
+          <pre id="parser-json" class="code-box mt-16"></pre>
+        </div>
+      </section>
+
       <!-- CLIENTS & API KEYS TAB -->
       <section id="tab-clients" class="tab-panel">
-        <div class="grid-3">
+        <div class="card">
+          <div class="section-head">
+            <h3 data-i18n="clients.endpointsTitle">Прямые адреса и спецификации</h3>
+            <span class="muted tiny" data-i18n="clients.endpointsHint">Открываются напрямую в новой вкладке с вашей текущей сессией</span>
+          </div>
+          <div class="endpoint-links">
+            <a class="btn btn-secondary btn-sm" href="/api/tws/v1/openapi.json" target="_blank" rel="noreferrer">OpenAPI 3.1 JSON ↗</a>
+            <a class="btn btn-secondary btn-sm" href="/metrics" target="_blank" rel="noreferrer">Prometheus /metrics ↗</a>
+            <a class="btn btn-secondary btn-sm" href="/healthz" target="_blank" rel="noreferrer">Healthz JSON ↗</a>
+            <a class="btn btn-secondary btn-sm" href="/ping" target="_blank" rel="noreferrer">Ping ↗</a>
+            <a class="btn btn-secondary btn-sm" href="/api/tws/v1/rss" target="_blank" rel="noreferrer">RSS 2.0 Feed ↗</a>
+            <a class="btn btn-secondary btn-sm" href="/api/tws/v1/changes?cursor=0" target="_blank" rel="noreferrer">Changes Feed JSON ↗</a>
+            <a class="btn btn-secondary btn-sm" href="/api/tws/v1/recent" target="_blank" rel="noreferrer">Recent JSON ↗</a>
+            <a class="btn btn-secondary btn-sm" href="/torznab/all/api?t=caps" target="_blank" rel="noreferrer">Torznab Caps XML ↗</a>
+          </div>
+        </div>
+
+        <div class="grid-3 mt-16">
           <div class="card">
             <div class="section-head">
               <h3 data-i18n="clients.anisyncTitle">AniSync (Prowlarr API)</h3>

@@ -10,8 +10,25 @@ const I18N = {
     'login.protectionHint': 'Защита от перебора паролей и CSRF активны.',
     'tabs.search': 'Поиск',
     'tabs.trackers': 'Трекеры',
-    'tabs.clients': 'API и клиенты',
-    'tabs.system': 'Система и безопасность',
+    'tabs.history': 'История',
+    'tabs.parser': 'Парсер',
+    'tabs.clients': 'API',
+    'tabs.system': 'Система',
+    'history.title': 'История релизов и лента изменений',
+    'history.openRss': 'RSS 2.0 ↗',
+    'history.openChangesJson': 'Changes JSON ↗',
+    'history.openRecentJson': 'Recent JSON ↗',
+    'history.eventsTitle': 'События изменений (SQLite WAL)',
+    'history.recentTitle': 'Недавние обнаруженные раздачи',
+    'history.emptyEvents': 'Событий изменений пока нет. Выполните поиск — новые и обновлённые раздачи появятся здесь автоматически.',
+    'history.emptyRecent': 'В истории пока нет раздач.',
+    'parser.title': 'Парсер метаданных v2.0',
+    'parser.placeholder': 'Вставьте название раздачи (например: Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.TrueHD.Atmos.7.1.DV-FLUX)',
+    'parser.submit': 'Разобрать',
+    'parser.samples': 'Примеры:',
+    'parser.confidence': 'Уверенность',
+    'clients.endpointsTitle': 'Прямые адреса и спецификации',
+    'clients.endpointsHint': 'Открываются напрямую в новой вкладке с вашей текущей сессией',
     'theme.groupLabel': 'Тема оформления',
     'theme.system': 'Как в системе',
     'theme.systemLight': 'Как в системе (сейчас светлая)',
@@ -207,8 +224,25 @@ const I18N = {
     'login.protectionHint': 'Brute-force rate limiting and CSRF protection are active.',
     'tabs.search': 'Search',
     'tabs.trackers': 'Trackers',
-    'tabs.clients': 'API & Clients',
-    'tabs.system': 'System & Security',
+    'tabs.history': 'History',
+    'tabs.parser': 'Parser',
+    'tabs.clients': 'API',
+    'tabs.system': 'System',
+    'history.title': 'Release History & Change Feed',
+    'history.openRss': 'RSS 2.0 ↗',
+    'history.openChangesJson': 'Changes JSON ↗',
+    'history.openRecentJson': 'Recent JSON ↗',
+    'history.eventsTitle': 'Change Events (SQLite WAL)',
+    'history.recentTitle': 'Recently Discovered Releases',
+    'history.emptyEvents': 'No change events yet. Run a search — created and updated releases will appear here automatically.',
+    'history.emptyRecent': 'No releases stored in history yet.',
+    'parser.title': 'Metadata Parser v2.0',
+    'parser.placeholder': 'Paste a release title (e.g. Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.TrueHD.Atmos.7.1.DV-FLUX)',
+    'parser.submit': 'Parse',
+    'parser.samples': 'Samples:',
+    'parser.confidence': 'Confidence',
+    'clients.endpointsTitle': 'Direct Endpoints & Specs',
+    'clients.endpointsHint': 'Open directly in a new tab using your current admin session',
     'theme.groupLabel': 'Color theme',
     'theme.system': 'System default',
     'theme.systemLight': 'System default (currently light)',
@@ -427,6 +461,7 @@ function applyI18n() {
   updatePageTitle(currentTab);
   if (state.overview) {
     renderTrackers();
+    renderHistory();
     renderClients();
     renderSystem(state.overview, state.logs);
     if (state.lastSearch) renderSearchOutcome(state.lastSearch);
@@ -493,13 +528,15 @@ window.addEventListener('storage', (e) => {
   }
 });
 
-// --- URL Routing (/search, /trackers, /clients, /system) ---
-const VALID_TABS = ['search', 'trackers', 'clients', 'system'];
+// --- URL Routing (/search, /trackers, /history, /parser, /clients, /system) ---
+const VALID_TABS = ['search', 'trackers', 'history', 'parser', 'clients', 'system'];
 let currentTab = 'search';
 
 function tabFromPath(pathname) {
   const seg = (pathname || '/').replace(/^\/+|\/+$/g, '').split('/')[0].toLowerCase();
   if (seg === 'logs') return 'system';
+  if (seg === 'changes' || seg === 'recent') return 'history';
+  if (seg === 'api') return 'clients';
   return VALID_TABS.includes(seg) ? seg : 'search';
 }
 
@@ -546,6 +583,9 @@ let state = {
   apiKeys: [],
   revealedKeys: {},
   logs: [],
+  historyEvents: [],
+  historyNextCursor: 0,
+  recentReleases: [],
   lastSearch: null,
 };
 
@@ -598,21 +638,86 @@ function showApp() {
 }
 
 async function loadAll() {
-  const [overview, apiKeys, logs] = await Promise.all([
+  const [overview, apiKeys, logs, changes, recent] = await Promise.all([
     api('/api/admin/overview'),
     api('/api/admin/api-keys'),
     api('/api/admin/logs?limit=120'),
+    api('/api/tws/v1/changes?cursor=0&limit=50').catch(() => ({ events: [], nextCursor: 0 })),
+    api('/api/tws/v1/recent?limit=30').catch(() => ({ releases: [] })),
   ]);
   state.overview = overview;
   state.trackers = overview.trackers || [];
   state.apiKeys = apiKeys || [];
   state.logs = logs || [];
+  state.historyEvents = (changes.events || []).slice().reverse();
+  state.historyNextCursor = changes.nextCursor ?? 0;
+  state.recentReleases = recent.releases || [];
   $('#app-version').textContent = `v${overview.version}`;
   populateTrackerFilter();
   renderSecurityBanner(overview.security);
   renderTrackers();
+  renderHistory();
   renderClients();
   renderSystem(overview, state.logs);
+}
+
+function renderHistory() {
+  const curEl = $('#history-cursor-badge');
+  if (curEl) curEl.textContent = `cursor: ${state.historyNextCursor}`;
+  const cntEl = $('#history-recent-count');
+  if (cntEl) cntEl.textContent = String(state.recentReleases.length);
+  const locale = lang === 'ru' ? 'ru-RU' : 'en-US';
+
+  const evList = $('#history-events-list');
+  if (evList) {
+    evList.innerHTML = state.historyEvents.length
+      ? state.historyEvents.map((ev) => {
+          const badgeCls = ev.eventType === 'release.episodes_added'
+            ? 'ok'
+            : ev.eventType === 'release.infohash_changed'
+              ? 'warn'
+              : 'info';
+          return `
+            <div class="release-card">
+              <div class="release-main">
+                <div class="release-chips">
+                  <span class="badge ${badgeCls}">${esc(ev.eventType)}</span>
+                  <span class="badge muted-badge">#${ev.cursor}</span>
+                  ${ev.episodesLabel ? `<span class="badge ok">${esc(ev.episodesLabel)}</span>` : ''}
+                </div>
+                <div class="release-title mt-6">${esc(ev.title)}</div>
+                <div class="release-meta">
+                  <span>${esc(ev.indexer)}</span>
+                  <span>${fmtBytes(ev.size)}</span>
+                  <span>${new Date(ev.createdAt).toLocaleString(locale)}</span>
+                </div>
+              </div>
+            </div>`;
+        }).join('')
+      : `<div class="empty-state">${esc(t('history.emptyEvents'))}</div>`;
+  }
+
+  const recList = $('#history-recent-list');
+  if (recList) {
+    recList.innerHTML = state.recentReleases.length
+      ? state.recentReleases.map((r) => `
+          <div class="release-card">
+            <div class="release-main">
+              <div class="release-title">${esc(r.title)}</div>
+              <div class="release-meta">
+                <span>${esc(r.indexer)}</span>
+                <span>${fmtBytes(r.size)}</span>
+                <span>${t('search.seeders')}: ${r.seeders ?? 0}</span>
+                <code>${esc(r.releaseId)}</code>
+              </div>
+            </div>
+            <div class="release-actions">
+              ${r.magnetUrl ? `<a class="btn btn-primary btn-sm" href="${esc(r.magnetUrl)}">Magnet</a>` : ''}
+              ${r.infoUrl ? `<a class="btn btn-ghost btn-sm" href="${esc(r.infoUrl)}" target="_blank" rel="noreferrer">${t('actions.topic')}</a>` : ''}
+            </div>
+          </div>`).join('')
+      : `<div class="empty-state">${esc(t('history.emptyRecent'))}</div>`;
+  }
 }
 
 function populateTrackerFilter() {
@@ -1158,6 +1263,37 @@ $('#btn-clear-cache').onclick = async () => {
 
 $('#btn-refresh-trackers').onclick = () => loadAll();
 $('#btn-refresh-logs').onclick = () => loadAll();
+if ($('#btn-refresh-history')) $('#btn-refresh-history').onclick = () => loadAll();
+
+async function runParserPreview(rawTitle) {
+  const title = (rawTitle || '').trim();
+  if (!title) return;
+  try {
+    const res = await api(`/api/tws/v1/parse?title=${encodeURIComponent(title)}`);
+    const meta = res.metadata || {};
+    $('#parser-norm-title').textContent = meta.normalizedTitle || title;
+    const pct = Math.round((meta.confidence ?? 0) * 100);
+    $('#parser-confidence').textContent = `${t('parser.confidence')}: ${pct}% · v${meta.parserVersion || '2.0'}`;
+    $('#parser-chips').innerHTML = renderMetaChips(meta);
+    $('#parser-json').textContent = JSON.stringify(meta, null, 2);
+    $('#parser-result').classList.remove('hidden');
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
+if ($('#parser-form')) {
+  $('#parser-form').onsubmit = async (e) => {
+    e.preventDefault();
+    await runParserPreview($('#parser-input').value);
+  };
+}
+$$('.parser-sample-btn').forEach((btn) => {
+  btn.onclick = () => {
+    $('#parser-input').value = btn.dataset.sample || '';
+    runParserPreview(btn.dataset.sample || '');
+  };
+});
 
 async function executeSearch(syncUrl = true) {
   const q = $('#search-q').value.trim();
