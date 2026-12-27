@@ -23,6 +23,7 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::trace::TraceLayer;
 
+use crate::autotest::TrackerAutoTester;
 use crate::config::AppConfig;
 use crate::crypto::{constant_time_eq, generate_token};
 use crate::engine::SearchEngine;
@@ -50,6 +51,7 @@ pub struct AppState {
     pub history: Arc<ReleaseHistoryStore>,
     pub engine: Arc<SearchEngine>,
     pub feed: Arc<TrackerFeedEngine>,
+    pub autotest: Arc<TrackerAutoTester>,
     pub webhooks: Arc<WebhookDispatcher>,
     pub admin_sessions: Arc<RwLock<HashMap<String, AdminSession>>>,
     pub login_limiter: Arc<LoginRateLimiter>,
@@ -258,6 +260,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/admin/trackers/{id}/reset", post(admin::reset_tracker))
         .route("/api/admin/trackers/{id}/diagnose", post(admin::diagnose_tracker))
         .route("/api/admin/feed/run", post(admin::run_feed_now))
+        .route(
+            "/api/admin/autotest",
+            get(admin::get_autotest).patch(admin::update_autotest),
+        )
+        .route("/api/admin/autotest/run", post(admin::run_autotest_now))
         .route(
             "/api/admin/webhooks",
             get(admin::list_webhooks).post(admin::create_webhook),

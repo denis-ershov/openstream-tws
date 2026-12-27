@@ -1,7 +1,7 @@
 # Roadmap OpenStream TWS
 
-> **Текущая версия:** `v1.1.1` (Zero-Drop Reliability, Catch-up Pagination, Gateway Hardening & `EpisodeSet`)  
-> **Обновлено:** 2026-12-26  
+> **Текущая версия:** `v1.1.2` (Configurable Tracker Auto-Test, Zero-Drop Reliability & Gateway Hardening)  
+> **Обновлено:** 2026-12-27  
 > **Позиционирование:** *OpenStream TWS — Torrent Discovery & Release Intelligence Engine written in Rust.*
 
 ---
@@ -49,6 +49,8 @@
   - Усиление External Gateway: `GatewayDnsResolver`, строгая совместимость с FlareSolverr v3 (без неподдерживаемого поля `headers`), фильтрация просроченных и чужих cookies по `domain`/`expiry`, сохранение и переиспользование `session_user_agent` (`cf_clearance` handoff).
   - Структурированный `EpisodeSet` (`{ season, from, to, total }`): точное детектирование `1-8 → 1-9`, `5-8 → 1-8`, `S01E01-12 → S02E01-02` и исключение ложных срабатываний при сужении диапазона.
   - Набор приёмочных тестов `tests/reliability_suite.rs`: реальная миграция БД `v1.0.0 → v1.1.1`, рестарт при 1000 pending webhooks, 100 одновременных Singleflight-поисков, FlareSolverr v3 UA/cookie handoff и недоступность шлюза.
+- [x] **`v1.1.2` — Configurable Tracker Auto-Test:**
+  - Настраиваемый планировщик `TrackerAutoTester` (`src/autotest.rs`): режимы `search` и `diagnose`, интервал `5–1440` мин, настраиваемый запрос, выбор трекеров, `autoReloginOnExpired`, `autoDisableAfterFailures`, персистентность в `state.json`, история последних 20 прогонов, API `/api/admin/autotest*`, метрики `tws_autotest_*` и панель управления в Admin UI (`/trackers`).
 
 ---
 

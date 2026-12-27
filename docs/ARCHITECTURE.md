@@ -1,7 +1,7 @@
 # Архитектура OpenStream TWS
 
-> **Версия:** `1.1.1` (Zero-Drop Reliability, Catch-up Pagination, Gateway Hardening & `EpisodeSet`)  
-> **Обновлено:** 2026-12-26
+> **Версия:** `1.1.2` (Настраиваемый автотест трекеров, Zero-Drop Reliability & Gateway Hardening)  
+> **Обновлено:** 2026-12-27
 
 ## 1. Назначение и границы
 **OpenStream TWS** (*Torrent Watch Service*) — лёгкий, API-first поисковый движок и автономный сервис мониторинга релизов на Rust (`Axum 0.8` + `Tokio`), объединяющий в одном статическом бинарнике без обязательных внешних зависимостей:
@@ -30,6 +30,7 @@ AniSync / Sonarr / Radarr / AI Agents (MCP) / Admin UI (RU/EN + WebMCP)
         ▼
   SearchEngine (Memory-Weighted Moka Cache с ключом по categories и post-cache limit · Cancellation-Safe Singleflight · Search Deadline · Semaphore · Circuit Breaker · Per-HTTP Governor RL)
   + TrackerFeedEngine (инкрементальный catch-up через adapter.fetch_latest_page() до 3 стр. + gap_detected + единая атомарная SQLite-транзакция с ACK)
+  + TrackerAutoTester (настраиваемый планировщик проверки трекеров: search/diagnose, интервал 5–1440 мин, авто-перелогин, авто-отключение после N сбоев, история прогонов)
   + openstream-release-parser (standalone workspace crate v2.0, WASM-ready)
         │
         ├──► Adaptive Transport Engine (src/transport/)

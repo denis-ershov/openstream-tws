@@ -22,6 +22,10 @@ pub struct AppConfig {
     pub search_max_concurrency: usize,
     /// Интервал автономного опроса Tracker Feed Engine в секундах (`0` = выключен, по умолчанию `900` = 15 мин).
     pub feed_interval_secs: u64,
+    /// Дефолтные настройки автотеста трекеров (перекрываются настройками из `state.json`, заданными в админке).
+    pub autotest_enabled: bool,
+    pub autotest_interval_mins: u64,
+    pub autotest_query: String,
     pub cookie_secure: bool,
     pub trust_proxy: bool,
     pub trusted_proxies: Vec<IpNet>,
@@ -90,6 +94,15 @@ impl AppConfig {
         let feed_interval_secs = env_non_empty("TWS_FEED_INTERVAL_SECS")
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(900);
+        let autotest_enabled = env_non_empty("TWS_AUTOTEST_ENABLED")
+            .map(|v| is_truthy(&v))
+            .unwrap_or(true);
+        let autotest_interval_mins = env_non_empty("TWS_AUTOTEST_INTERVAL_MINS")
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(30)
+            .clamp(5, 1440);
+        let autotest_query =
+            env_non_empty("TWS_AUTOTEST_QUERY").unwrap_or_else(|| "2026".to_string());
         let cookie_secure = env_non_empty("TWS_COOKIE_SECURE")
             .map(|v| is_truthy(&v))
             .unwrap_or_else(|| {
@@ -148,6 +161,9 @@ impl AppConfig {
             search_deadline_ms,
             search_max_concurrency,
             feed_interval_secs,
+            autotest_enabled,
+            autotest_interval_mins,
+            autotest_query,
             cookie_secure,
             trust_proxy,
             trusted_proxies,
@@ -243,6 +259,9 @@ mod tests {
             search_deadline_ms: 15_000,
             search_max_concurrency: 8,
             feed_interval_secs: 0,
+            autotest_enabled: false,
+            autotest_interval_mins: 30,
+            autotest_query: "2026".to_string(),
             cookie_secure: false,
             trust_proxy: false,
             trusted_proxies: Vec::new(),

@@ -13,8 +13,9 @@
 | Ответ из кэша (123 релиза + парсинг + dedupe) | **`p50 = 2.6 мс`**, **`p95 = 6.7 мс`** |
 | Обязательные внешние сервисы | **`0`** |
 
-## Возможности (`v1.1.1`)
+## Возможности (`v1.1.2`)
 - **OpenStream TWS Native API v1:** структурированный поиск с `openstream-release-parser` v2.0 (отдельный WASM-ready crate), раздельные `listingId` / `contentId` / `revision`, структурированный `EpisodeSet` (сезон + диапазон `from..=to`), дедупликация по `infoHash` (`?dedupe=true`), SSE Streaming Search (`/api/tws/v1/search/stream`), OpenAPI 3.1 (`/api/tws/v1/openapi.json`).
+- **Настраиваемый автотест трекеров:** встроенный планировщик `TrackerAutoTester` (`search` / `diagnose`, интервал 5–1440 мин, выбор трекеров, авто-перелогин при `SessionExpired`, авто-отключение после N сбоев подряд, история прогонов, ручной запуск и метрики `tws_autotest_*`).
 - **Zero-Drop Reliable Monitoring:** автономный **Tracker Feed Engine** с пагинацией catch-up (`fetch_latest_page()` до 3 страниц + `gapDetected`), индивидуальными интервалами (`feed_interval_secs`) и **единой атомарной SQLite-транзакцией** (`releases` + `release_events` + `webhook_deliveries` + `feed_checkpoints`) + **Transactional Outbox Webhooks** (параллельная доставка, `HMAC-SHA256`, backoff, `dead_letter` + ручной retry).
 - **Adaptive Transport & External Gateway:** `ClientPool`, `AccessState` + `ResponseClassifier`, реальная автоматическая маршрутизация через **External Gateway** (FlareSolverr v3 / Byparr / OpenStream Gateway совместимый контракт, `GatewayDnsResolver`, фильтрация просроченных и чужих cookies, сохранение и переиспользование `User-Agent` для `cf_clearance`), расширенная диагностика (`read_body_prefix` 256 КБ + проверка поиска + живой тест шлюза) и мастер импорта Cookie (`Cookie:`, `Copy as cURL`, JSON).
 - **Plugin Ecosystem (Hot-Reload YAML):** 8 встроенных трекеров (`RuTor`, `NoNaMe Club`, `BigFANGroup`, `Kinozal (M)`, `RuTracker.org`, `seleZen`, `RiperAM`, `torrent.by`) + встроенный каталог и горячая перезагрузка пользовательских YAML-адаптеров без пересборки.

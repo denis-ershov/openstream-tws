@@ -1,4 +1,5 @@
 pub mod api;
+pub mod autotest;
 pub mod config;
 pub mod crypto;
 pub mod encoding;

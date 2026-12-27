@@ -8,10 +8,12 @@ use tokio::sync::RwLock;
 use tracing_subscriber::EnvFilter;
 
 use openstream_tws::api::{build_router, AppState};
+use openstream_tws::autotest::TrackerAutoTester;
 use openstream_tws::config::AppConfig;
 use openstream_tws::engine::SearchEngine;
 use openstream_tws::feed::TrackerFeedEngine;
 use openstream_tws::history::ReleaseHistoryStore;
+use openstream_tws::models::AutoTestConfig;
 use openstream_tws::security::LoginRateLimiter;
 use openstream_tws::storage::StateStore;
 use openstream_tws::trackers::declarative::load_declarative_specs;
@@ -107,6 +109,16 @@ async fn main() -> anyhow::Result<()> {
         config.feed_interval_secs,
     );
 
+    let default_autotest = AutoTestConfig {
+        enabled: config.autotest_enabled,
+        interval_mins: config.autotest_interval_mins,
+        test_query: config.autotest_query.clone(),
+        ..Default::default()
+    };
+    let effective_autotest = store.auto_test_config(default_autotest).await;
+    let autotest =
+        TrackerAutoTester::spawn(Arc::clone(&engine), Arc::clone(&store), effective_autotest);
+
     engine
         .push_log(
             "info",
@@ -121,6 +133,7 @@ async fn main() -> anyhow::Result<()> {
         history,
         engine,
         feed,
+        autotest,
         webhooks,
         admin_sessions: Arc::new(RwLock::new(HashMap::new())),
         login_limiter: Arc::new(LoginRateLimiter::new()),

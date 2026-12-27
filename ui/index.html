@@ -207,6 +207,69 @@
           </div>
         </div>
         <div id="tracker-health-summary" class="health-summary-grid"></div>
+
+        <div class="card autotest-card">
+          <div class="section-head">
+            <div>
+              <h3 data-i18n="autotest.title">Автотест трекеров</h3>
+              <p id="autotest-status-line" class="muted tiny"></p>
+            </div>
+            <div class="inline-form">
+              <button id="btn-toggle-autotest-cfg" class="btn btn-ghost btn-sm" type="button" data-i18n="autotest.configure">Настроить</button>
+              <button id="btn-run-autotest" class="btn btn-primary btn-sm" type="button" data-i18n="autotest.runNow">Проверить все сейчас</button>
+            </div>
+          </div>
+
+          <form id="autotest-form" class="autotest-form hidden mt-16">
+            <div class="autotest-top-row">
+              <label class="checkbox-inline">
+                <input id="at-enabled" type="checkbox" class="tws-switch" role="switch" />
+                <span data-i18n="autotest.enabled">Включить фоновый автотест</span>
+              </label>
+              <label class="checkbox-inline">
+                <input id="at-include-disabled" type="checkbox" />
+                <span data-i18n="autotest.includeDisabled">Проверять выключенные</span>
+              </label>
+              <label class="checkbox-inline">
+                <input id="at-auto-relogin" type="checkbox" />
+                <span data-i18n="autotest.autoRelogin">Авто-перелогин при SessionExpired</span>
+              </label>
+            </div>
+            <div class="autotest-grid">
+              <label class="field">
+                <span data-i18n="autotest.interval">Интервал (мин, 5–1440)</span>
+                <input id="at-interval" type="number" min="5" max="1440" value="30" />
+              </label>
+              <label class="field">
+                <span data-i18n="autotest.mode">Режим проверки</span>
+                <select id="at-mode">
+                  <option value="search" data-i18n="autotest.modeSearch">Тестовый поиск (search)</option>
+                  <option value="diagnose" data-i18n="autotest.modeDiagnose">Диагностика зеркал и шлюза (diagnose)</option>
+                </select>
+              </label>
+              <label class="field">
+                <span data-i18n="autotest.query">Тестовый запрос</span>
+                <input id="at-query" type="text" value="2026" />
+              </label>
+              <label class="field">
+                <span data-i18n="autotest.autoDisable">Авто-отключение после N провалов (0 = выкл)</span>
+                <input id="at-autodisable" type="number" min="0" max="20" value="0" />
+              </label>
+            </div>
+            <div class="field">
+              <span data-i18n="autotest.scope">Выбор трекеров (если не отмечено ни одного — проверяются все)</span>
+              <div id="at-trackers-picker" class="autotest-picker"></div>
+            </div>
+            <div class="filters-footer">
+              <span class="muted tiny" data-i18n="autotest.persistHint">Настройки сохраняются в state.json и применяются сразу без перезапуска.</span>
+              <button type="submit" class="btn btn-primary btn-sm" data-i18n="actions.save">Сохранить</button>
+            </div>
+          </form>
+
+          <div id="autotest-results-strip" class="diag-strip"></div>
+          <div id="autotest-history-strip" class="autotest-history"></div>
+        </div>
+
         <div id="trackers-grid" class="trackers-grid"></div>
 
         <div class="card mt-16">

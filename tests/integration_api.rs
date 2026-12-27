@@ -10,10 +10,12 @@ use tokio::sync::RwLock;
 use tower::ServiceExt;
 
 use openstream_tws::api::{build_router, AppState};
+use openstream_tws::autotest::TrackerAutoTester;
 use openstream_tws::config::AppConfig;
 use openstream_tws::engine::SearchEngine;
 use openstream_tws::feed::TrackerFeedEngine;
 use openstream_tws::history::ReleaseHistoryStore;
+use openstream_tws::models::AutoTestConfig;
 use openstream_tws::security::LoginRateLimiter;
 use openstream_tws::storage::StateStore;
 use openstream_tws::webhooks::WebhookDispatcher;
@@ -39,6 +41,9 @@ fn build_test_app() -> (axum::Router, PathBuf) {
         search_deadline_ms: 5_000,
         search_max_concurrency: 4,
         feed_interval_secs: 0,
+        autotest_enabled: false,
+        autotest_interval_mins: 30,
+        autotest_query: "2026".to_string(),
         cookie_secure: false,
         trust_proxy: false,
         trusted_proxies: Vec::new(),
@@ -76,6 +81,14 @@ fn build_test_app() -> (axum::Router, PathBuf) {
         Arc::clone(&webhooks),
         0,
     );
+    let autotest = TrackerAutoTester::spawn(
+        Arc::clone(&engine),
+        Arc::clone(&store),
+        AutoTestConfig {
+            enabled: false,
+            ..Default::default()
+        },
+    );
 
     let state = AppState {
         config,
@@ -83,6 +96,7 @@ fn build_test_app() -> (axum::Router, PathBuf) {
         history,
         engine,
         feed,
+        autotest,
         webhooks,
         admin_sessions: Arc::new(RwLock::new(HashMap::new())),
         login_limiter: Arc::new(LoginRateLimiter::new()),
@@ -107,7 +121,7 @@ async fn integration_public_native_prowlarr_torznab_metrics_and_mcp() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let hz = body_json(resp).await;
-    assert_eq!(hz["version"], "1.1.1");
+    assert_eq!(hz["version"], "1.1.2");
     assert_eq!(hz["trackersTotal"], 8);
 
     let resp = app
@@ -208,8 +222,10 @@ async fn integration_public_native_prowlarr_torznab_metrics_and_mcp() {
         met.into_body().collect().await.unwrap().to_bytes().to_vec(),
     )
     .unwrap();
-    assert!(met_text.contains("tws_info{version=\"1.1.1\"} 1"));
+    assert!(met_text.contains("tws_info{version=\"1.1.2\"} 1"));
     assert!(met_text.contains("tws_feed_enabled"));
+    assert!(met_text.contains("tws_autotest_enabled"));
+    assert!(met_text.contains("tws_autotest_runs_total"));
     assert!(met_text.contains("tws_history_dropped_batches_total"));
     assert!(met_text.contains("tws_webhook_outbox_pending"));
     assert!(met_text.contains("tws_webhook_outbox_dead_letter"));
@@ -416,6 +432,76 @@ async fn integration_admin_csrf_webhooks_ssrf_and_yaml_hot_reload() {
     assert_eq!(tr_upd["external_gateway_url"], "http://gateway:8191/v1");
     assert_eq!(tr_upd["has_external_gateway_token"], true);
     assert_eq!(tr_upd["feed_interval_secs"], 300);
+
+    // Configurable Tracker Auto-Test GET / PATCH / RUN
+    let at_get = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/admin/autotest")
+                .header("cookie", &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(at_get.status(), StatusCode::OK);
+    let at_init = body_json(at_get).await;
+    assert_eq!(at_init["config"]["enabled"], false);
+
+    let at_patch = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PATCH)
+                .uri("/api/admin/autotest")
+                .header("cookie", &cookie)
+                .header("x-csrf-token", &csrf)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "enabled": false,
+                        "intervalMins": 15,
+                        "mode": "diagnose",
+                        "testQuery": "dune",
+                        "includeDisabled": false,
+                        "autoReloginOnExpired": true,
+                        "autoDisableAfterFailures": 3,
+                        "trackerIds": [4]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(at_patch.status(), StatusCode::OK);
+    let at_upd = body_json(at_patch).await;
+    assert_eq!(at_upd["config"]["intervalMins"], 15);
+    assert_eq!(at_upd["config"]["mode"], "diagnose");
+    assert_eq!(at_upd["config"]["testQuery"], "dune");
+    assert_eq!(at_upd["config"]["autoDisableAfterFailures"], 3);
+    assert_eq!(at_upd["config"]["trackerIds"], json!([4]));
+
+    // Run auto-test manually (tracker #4 is disabled and includeDisabled=false -> instant 0-tracker run)
+    let at_run = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/admin/autotest/run")
+                .header("cookie", &cookie)
+                .header("x-csrf-token", &csrf)
+                .header("content-type", "application/json")
+                .body(Body::from(json!({ "ignoreCooldown": true }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(at_run.status(), StatusCode::OK);
+    let at_ran = body_json(at_run).await;
+    assert_eq!(at_ran["runsTotal"], 1);
+    assert_eq!(at_ran["history"].as_array().unwrap().len(), 1);
 
     // Declarative YAML hot-reload CRUD
     let yaml = r#"

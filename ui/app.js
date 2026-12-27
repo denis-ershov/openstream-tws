@@ -144,6 +144,25 @@ const I18N = {
     'toast.cooldownReset': 'Пауза трекера «{name}» сброшена',
     'diag.title': 'Диагностика трекера',
     'diag.running': 'Диагностика...',
+    'autotest.title': 'Автотест трекеров',
+    'autotest.configure': 'Настроить',
+    'autotest.runNow': 'Проверить все сейчас',
+    'autotest.running': 'Проверка...',
+    'autotest.enabled': 'Включить фоновый автотест',
+    'autotest.includeDisabled': 'Проверять выключенные',
+    'autotest.autoRelogin': 'Авто-перелогин при SessionExpired',
+    'autotest.interval': 'Интервал (мин, 5–1440)',
+    'autotest.mode': 'Режим проверки',
+    'autotest.modeSearch': 'Тестовый поиск (search)',
+    'autotest.modeDiagnose': 'Диагностика зеркал и шлюза (diagnose)',
+    'autotest.query': 'Тестовый запрос',
+    'autotest.autoDisable': 'Авто-отключение после N провалов (0 = выкл)',
+    'autotest.scope': 'Выбор трекеров (если не отмечено ни одного — проверяются все)',
+    'autotest.persistHint': 'Настройки сохраняются в state.json и применяются сразу без перезапуска.',
+    'autotest.statusOn': 'Включён · каждые {min} мин · режим: {mode} · прогонов: {runs} · последний: {ok}/{total} OK ({ms} мс)',
+    'autotest.statusOff': 'Выключен · прогонов: {runs} · доступен ручной запуск',
+    'autotest.saved': 'Настройки автотеста сохранены',
+    'autotest.done': 'Автотест завершён: {ok}/{total} работают ({ms} мс)',
     'feed.title': 'Автономный Tracker Feed Engine',
     'feed.runNow': 'Опросить сейчас',
     'feed.running': 'Опрос...',
@@ -391,6 +410,25 @@ const I18N = {
     'toast.cooldownReset': 'Cooldown reset for "{name}"',
     'diag.title': 'Tracker Diagnostics',
     'diag.running': 'Diagnosing...',
+    'autotest.title': 'Tracker Auto-Test',
+    'autotest.configure': 'Configure',
+    'autotest.runNow': 'Test all now',
+    'autotest.running': 'Testing...',
+    'autotest.enabled': 'Enable background auto-test',
+    'autotest.includeDisabled': 'Include disabled trackers',
+    'autotest.autoRelogin': 'Auto-relogin on SessionExpired',
+    'autotest.interval': 'Interval (min, 5–1440)',
+    'autotest.mode': 'Check mode',
+    'autotest.modeSearch': 'Test search (search)',
+    'autotest.modeDiagnose': 'Mirror & gateway diagnostics (diagnose)',
+    'autotest.query': 'Test query',
+    'autotest.autoDisable': 'Auto-disable after N failures (0 = off)',
+    'autotest.scope': 'Target trackers (leave all unchecked to test all)',
+    'autotest.persistHint': 'Settings are persisted in state.json and applied immediately without restart.',
+    'autotest.statusOn': 'Enabled · every {min} min · mode: {mode} · runs: {runs} · last: {ok}/{total} OK ({ms} ms)',
+    'autotest.statusOff': 'Disabled · runs: {runs} · manual run available',
+    'autotest.saved': 'Auto-test settings saved',
+    'autotest.done': 'Auto-test finished: {ok}/{total} healthy ({ms} ms)',
     'feed.title': 'Autonomous Tracker Feed Engine',
     'feed.runNow': 'Poll now',
     'feed.running': 'Polling...',
@@ -526,6 +564,7 @@ function applyI18n() {
   updateThemeButtons();
   updatePageTitle(currentTab);
   if (state.overview) {
+    renderAutoTest();
     renderTrackers();
     renderHistory();
     renderClients();
@@ -653,6 +692,7 @@ let state = {
   historyNextCursor: 0,
   recentReleases: [],
   webhooks: [],
+  autoTest: null,
   webhookOutbox: { pending: 0, delivered: 0, deadLetter: 0 },
   webhookDeliveries: [],
   catalogTemplates: [],
@@ -722,6 +762,7 @@ async function loadAll() {
   ]);
   state.overview = overview;
   state.trackers = overview.trackers || [];
+  state.autoTest = overview.autoTest || null;
   state.apiKeys = apiKeys || [];
   state.logs = logs || [];
   state.historyEvents = (changes.events || []).slice().reverse();
@@ -735,6 +776,7 @@ async function loadAll() {
   $('#app-version').textContent = `v${overview.version}`;
   populateTrackerFilter();
   renderSecurityBanner(overview.security);
+  renderAutoTest();
   renderTrackers();
   renderAdapters();
   renderHistory();
@@ -959,6 +1001,77 @@ const ATTENTION_STATES = new Set([
   'challenge_required',
   'rate_limited',
 ]);
+
+function renderAutoTest() {
+  const at = state.autoTest;
+  if (!at) return;
+  const cfg = at.config || {};
+  const total = (at.lastPassed || 0) + (at.lastFailed || 0);
+  const lineEl = $('#autotest-status-line');
+  if (lineEl) {
+    const locale = lang === 'ru' ? 'ru-RU' : 'en-US';
+    let text = cfg.enabled
+      ? t('autotest.statusOn', {
+          min: cfg.intervalMins ?? 30,
+          mode: cfg.mode || 'search',
+          runs: at.runsTotal ?? 0,
+          ok: at.lastPassed ?? 0,
+          total,
+          ms: at.lastDurationMs ?? 0,
+        })
+      : t('autotest.statusOff', { runs: at.runsTotal ?? 0 });
+    if (at.nextRunAt && cfg.enabled) {
+      text += ` · next: ${new Date(at.nextRunAt).toLocaleTimeString(locale)}`;
+    }
+    lineEl.textContent = text;
+  }
+
+  // Заполняем форму настроек (если форма сейчас не открыта для редактирования пользователем)
+  const form = $('#autotest-form');
+  if (form && form.classList.contains('hidden')) {
+    if ($('#at-enabled')) $('#at-enabled').checked = Boolean(cfg.enabled);
+    if ($('#at-include-disabled')) $('#at-include-disabled').checked = Boolean(cfg.includeDisabled);
+    if ($('#at-auto-relogin')) $('#at-auto-relogin').checked = Boolean(cfg.autoReloginOnExpired);
+    if ($('#at-interval')) $('#at-interval').value = cfg.intervalMins ?? 30;
+    if ($('#at-mode')) $('#at-mode').value = cfg.mode || 'search';
+    if ($('#at-query')) $('#at-query').value = cfg.testQuery || '2026';
+    if ($('#at-autodisable')) $('#at-autodisable').value = cfg.autoDisableAfterFailures ?? 0;
+
+    const picker = $('#at-trackers-picker');
+    if (picker) {
+      const selected = new Set(cfg.trackerIds || []);
+      picker.innerHTML = state.trackers.map((tr) => `
+        <label class="checkbox-inline">
+          <input type="checkbox" class="at-tracker-cb" value="${tr.id}" ${selected.has(tr.id) ? 'checked' : ''} />
+          <span>#${tr.id} ${esc(tr.name)}</span>
+        </label>
+      `).join('');
+    }
+  }
+
+  const resStrip = $('#autotest-results-strip');
+  if (resStrip) {
+    const results = at.lastResults || [];
+    resStrip.innerHTML = results.map((r) => {
+      const cls = r.ok ? 'ok' : (ATTENTION_STATES.has(r.accessState) ? 'warn' : 'err');
+      const extra = r.ok
+        ? `${r.sampleCount ? `${r.sampleCount} · ` : ''}${r.latencyMs} ${t('sys.ms')}${r.viaGateway ? ' · GW' : ''}`
+        : `${r.accessState}${r.httpStatus ? ` (${r.httpStatus})` : ''}${r.autoDisabled ? ' · OFF' : ''}`;
+      return `<span class="badge ${cls}" title="${esc(r.error || r.mirror || '')}">${esc(r.name)}: ${esc(extra)}</span>`;
+    }).join('');
+  }
+
+  const histStrip = $('#autotest-history-strip');
+  if (histStrip) {
+    const locale = lang === 'ru' ? 'ru-RU' : 'en-US';
+    const hist = (at.history || []).slice(0, 6);
+    histStrip.innerHTML = hist.map((h) => {
+      const cls = h.failed === 0 ? 'ok' : (h.passed > 0 ? 'warn' : 'err');
+      const tm = new Date(h.startedAt).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
+      return `<span class="badge muted-badge">${esc(tm)} · <strong class="badge ${cls}">${h.passed}/${h.total}</strong> · ${h.durationMs}${t('sys.ms')}</span>`;
+    }).join('');
+  }
+}
 
 function renderTrackers() {
   const countEl = $('#trackers-count');
@@ -1658,6 +1771,63 @@ $('#tracker-form').onsubmit = async (e) => {
 $('#modal-close').onclick = () => $('#tracker-modal').close();
 $('#btn-modal-cancel').onclick = () => $('#tracker-modal').close();
 if ($('#diag-modal-close')) $('#diag-modal-close').onclick = () => $('#diagnose-modal').close();
+
+if ($('#btn-toggle-autotest-cfg')) {
+  $('#btn-toggle-autotest-cfg').onclick = () => {
+    const form = $('#autotest-form');
+    if (form) form.classList.toggle('hidden');
+  };
+}
+
+if ($('#btn-run-autotest')) {
+  $('#btn-run-autotest').onclick = async () => {
+    const btn = $('#btn-run-autotest');
+    btn.disabled = true;
+    const orig = btn.textContent;
+    btn.textContent = t('autotest.running');
+    try {
+      const res = await api('/api/admin/autotest/run', {
+        method: 'POST',
+        body: JSON.stringify({ ignoreCooldown: true }),
+      });
+      const total = (res.lastPassed || 0) + (res.lastFailed || 0);
+      toast(t('autotest.done', { ok: res.lastPassed || 0, total, ms: res.lastDurationMs || 0 }));
+      await loadAll();
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = orig;
+    }
+  };
+}
+
+if ($('#autotest-form')) {
+  $('#autotest-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const trackerIds = $$('.at-tracker-cb').filter((c) => c.checked).map((c) => Number(c.value));
+    try {
+      await api('/api/admin/autotest', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          enabled: $('#at-enabled').checked,
+          intervalMins: Number($('#at-interval').value) || 30,
+          mode: $('#at-mode').value || 'search',
+          testQuery: $('#at-query').value.trim() || '2026',
+          includeDisabled: $('#at-include-disabled').checked,
+          autoReloginOnExpired: $('#at-auto-relogin').checked,
+          autoDisableAfterFailures: Number($('#at-autodisable').value) || 0,
+          trackerIds,
+        }),
+      });
+      $('#autotest-form').classList.add('hidden');
+      toast(t('autotest.saved'));
+      await loadAll();
+    } catch (err) {
+      toast(err.message);
+    }
+  };
+}
 
 if ($('#btn-run-feed')) {
   $('#btn-run-feed').onclick = async () => {

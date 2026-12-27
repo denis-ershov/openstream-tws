@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use crate::api::tws::{filter_and_enrich, resolve_tracker_ids, TwsFilterParams, TwsSearchResponse};
 use crate::api::{AppState, ADMIN_SESSION_COOKIE};
-use crate::models::{SearchRequest, TrackerConfig, TrackerPublicView};
+use crate::models::{AutoTestConfig, SearchRequest, TrackerConfig, TrackerPublicView};
 use crate::security::{
     constant_time_secret_eq, evaluate_security_posture, extract_client_ip, validate_gateway_url,
     validate_mirror_url, validate_proxy_url,
@@ -58,6 +58,26 @@ pub struct CreateWebhookBody {
 #[derive(Debug, Deserialize)]
 pub struct ToggleWebhookBody {
     pub enabled: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateAutoTestBody {
+    pub enabled: Option<bool>,
+    pub interval_mins: Option<u64>,
+    pub mode: Option<String>,
+    pub test_query: Option<String>,
+    pub include_disabled: Option<bool>,
+    pub auto_relogin_on_expired: Option<bool>,
+    pub auto_disable_after_failures: Option<u32>,
+    pub tracker_ids: Option<Vec<u32>>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RunAutoTestBody {
+    #[serde(default)]
+    pub ignore_cooldown: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -290,6 +310,7 @@ pub async fn overview(State(state): State<AppState>, headers: HeaderMap) -> Resp
     let (cache_hits, cache_misses) = state.engine.cache_stats();
     let history = state.history.stats_async().await;
     let feed = state.feed.status().await;
+    let autotest = state.autotest.status().await;
     let webhooks = state.store.list_webhooks_public().await;
     let webhook_outbox = state.history.webhook_outbox_stats_async().await;
 
@@ -304,6 +325,7 @@ pub async fn overview(State(state): State<AppState>, headers: HeaderMap) -> Resp
         "cacheTtlSecs": state.config.cache_ttl_secs,
         "history": history,
         "feed": feed,
+        "autoTest": autotest,
         "webhooksCount": webhooks.len(),
         "webhookOutbox": webhook_outbox,
         "trackers": views,
@@ -760,6 +782,62 @@ pub async fn run_feed_now(State(state): State<AppState>, headers: HeaderMap) -> 
         return auth_err(code);
     }
     let status = state.feed.run_once().await;
+    Json(status).into_response()
+}
+
+/// `GET /api/admin/autotest` — текущие настройки, статус и история автотеста трекеров.
+pub async fn get_autotest(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if state.verify_admin_session(&headers).await.is_none() {
+        return unauthorized();
+    }
+    Json(state.autotest.status().await).into_response()
+}
+
+/// `PATCH /api/admin/autotest` — обновление настроек автотеста трекеров (сохраняется в `state.json`).
+pub async fn update_autotest(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<UpdateAutoTestBody>,
+) -> Response {
+    if let Err(code) = state.verify_admin_csrf(&headers).await {
+        return auth_err(code);
+    }
+    let current = state.autotest.status().await.config;
+    let next = AutoTestConfig {
+        enabled: body.enabled.unwrap_or(current.enabled),
+        interval_mins: body.interval_mins.unwrap_or(current.interval_mins),
+        mode: body.mode.unwrap_or(current.mode),
+        test_query: body.test_query.unwrap_or(current.test_query),
+        include_disabled: body.include_disabled.unwrap_or(current.include_disabled),
+        auto_relogin_on_expired: body
+            .auto_relogin_on_expired
+            .unwrap_or(current.auto_relogin_on_expired),
+        auto_disable_after_failures: body
+            .auto_disable_after_failures
+            .unwrap_or(current.auto_disable_after_failures),
+        tracker_ids: body.tracker_ids.unwrap_or(current.tracker_ids),
+    };
+    match state.autotest.update_config(next).await {
+        Ok(status) => Json(status).into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+/// `POST /api/admin/autotest/run` — немедленный ручной запуск автотеста трекеров.
+pub async fn run_autotest_now(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Option<Json<RunAutoTestBody>>,
+) -> Response {
+    if let Err(code) = state.verify_admin_csrf(&headers).await {
+        return auth_err(code);
+    }
+    let ignore_cooldown = body.map(|b| b.0.ignore_cooldown).unwrap_or(true);
+    let status = state.autotest.run_now(ignore_cooldown).await;
     Json(status).into_response()
 }
 

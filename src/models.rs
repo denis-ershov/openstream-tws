@@ -181,6 +181,65 @@ pub struct WebhookPublicView {
     pub last_status: Option<String>,
 }
 
+/// Настраиваемая конфигурация автоматического тестирования трекеров (сохраняется в `state.json`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoTestConfig {
+    /// Включён ли фоновый планировщик автотеста
+    pub enabled: bool,
+    /// Интервал автотеста в минутах (`5..=1440`)
+    pub interval_mins: u64,
+    /// Режим проверки: `"search"` (реальный поисковый запрос) | `"diagnose"` (проверка зеркал + поиска + шлюза)
+    pub mode: String,
+    /// Тестовый поисковый запрос (для режима `"search"`)
+    pub test_query: String,
+    /// Проверять ли также выключенные трекеры
+    pub include_disabled: bool,
+    /// Автоматически запускать `relogin` при обнаружении `SessionExpired`
+    pub auto_relogin_on_expired: bool,
+    /// Автоматически отключать трекер после N последовательных провалов (`0` = не отключать)
+    pub auto_disable_after_failures: u32,
+    /// Выбранные ID трекеров (пустой список = все трекеры согласно `include_disabled`)
+    #[serde(default)]
+    pub tracker_ids: Vec<u32>,
+}
+
+impl Default for AutoTestConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            interval_mins: 30,
+            mode: "search".to_string(),
+            test_query: "2026".to_string(),
+            include_disabled: false,
+            auto_relogin_on_expired: true,
+            auto_disable_after_failures: 0,
+            tracker_ids: Vec::new(),
+        }
+    }
+}
+
+impl AutoTestConfig {
+    pub fn sanitized(mut self) -> Self {
+        self.interval_mins = self.interval_mins.clamp(5, 1440);
+        self.mode = if self.mode.eq_ignore_ascii_case("diagnose") {
+            "diagnose".to_string()
+        } else {
+            "search".to_string()
+        };
+        let q = self.test_query.trim();
+        self.test_query = if q.is_empty() {
+            "2026".to_string()
+        } else {
+            q.chars().take(120).collect()
+        };
+        self.auto_disable_after_failures = self.auto_disable_after_failures.min(20);
+        self.tracker_ids.sort_unstable();
+        self.tracker_ids.dedup();
+        self
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PersistedState {
     pub version: u32,
@@ -188,6 +247,8 @@ pub struct PersistedState {
     pub api_keys: Vec<ApiKeyRecord>,
     #[serde(default)]
     pub webhooks: Vec<WebhookRecord>,
+    #[serde(default)]
+    pub auto_test: Option<AutoTestConfig>,
 }
 
 #[derive(Debug, Clone)]

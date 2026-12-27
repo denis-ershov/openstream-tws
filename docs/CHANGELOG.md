@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-27 · v1.1.2 · Настраиваемый автотест трекеров (`TrackerAutoTester`)
+
+- Изменённые и добавленные файлы: `Cargo.toml`, `Cargo.lock`, `src/autotest.rs`, `src/lib.rs`, `src/models.rs`, `src/config.rs`, `src/storage.rs`, `src/main.rs`, `src/api/mod.rs`, `src/api/admin.rs`, `src/api/metrics.rs`, `ui/index.html`, `ui/app.css`, `ui/app.js`, `.env.example`, `docker-compose.yml`, `tests/integration_api.rs`, `README.md`, `docs/ARCHITECTURE.md`, `docs/API_ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/CHANGELOG.md`.
+- **Движок `TrackerAutoTester` (`src/autotest.rs`):**
+  - Фоновый планировщик с динамическим перепланированием (через `tokio::sync::Notify` — изменения вступают в силу мгновенно без перезапуска контейнера) и сохранением конфигурации `AutoTestConfig` в `state.json` (дефолты через `TWS_AUTOTEST_ENABLED`, `TWS_AUTOTEST_INTERVAL_MINS`, `TWS_AUTOTEST_QUERY`).
+  - Настраиваемые параметры: включение/выключение, интервал (`5–1440` мин), режим (`search` — тестовый поиск или `diagnose` — проверка зеркал + поиска + External Gateway), тестовый запрос, включение выключенных трекеров, белый список трекеров, авто-перелогин при `SessionExpired` и опциональное авто-отключение трекера после N последовательных провалов (`0` = выкл).
+  - Кольцевой буфер истории последних 20 прогонов (`AutoTestRunSummary`) и детализация по каждому трекеру (`AutoTestTrackerResult`).
+- **API, метрики и Admin UI:**
+  - Новые эндпоинты: `GET /api/admin/autotest`, `PATCH /api/admin/autotest`, `POST /api/admin/autotest/run` + поле `autoTest` в `GET /api/admin/overview`.
+  - Prometheus-метрики: `tws_autotest_enabled`, `tws_autotest_runs_total`, `tws_autotest_last_passed`, `tws_autotest_last_failed`.
+  - В Admin UI на вкладке `/trackers` добавлена адаптивная карточка «Автотест трекеров» (RU/EN, строгий CSP без inline-стилей) с кнопкой «Проверить все сейчас», сворачиваемой формой настроек, чипами результатов и историей прогонов.
+
 ## 2026-12-26 · v1.1.1 · Zero-Drop Feed ACK, Catch-up Pagination, Gateway Hardening (FlareSolverr v3 + UA/Cookie Handoff), `EpisodeSet` & Reliability Suite
 
 - Изменённые и добавленные файлы: `Cargo.toml`, `Cargo.lock`, `src/models.rs`, `src/storage.rs`, `src/transport/gateway.rs`, `src/trackers/mod.rs`, `src/trackers/*.rs`, `src/history.rs`, `src/engine.rs`, `src/feed.rs`, `src/main.rs`, `src/api/admin.rs`, `tests/integration_api.rs`, `tests/reliability_suite.rs`, `README.md`, `docs/ARCHITECTURE.md`, `docs/API_ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/CHANGELOG.md`.

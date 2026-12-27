@@ -553,6 +553,53 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   }
 }
 
+.autotest-card {
+  margin-bottom: 14px;
+}
+.autotest-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.autotest-top-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  align-items: center;
+}
+.autotest-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+}
+@media (min-width: 640px) {
+  .autotest-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (min-width: 1024px) {
+  .autotest-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+.autotest-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+}
+.autotest-history {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
 .logs-list {
   display: flex;
   flex-direction: column;

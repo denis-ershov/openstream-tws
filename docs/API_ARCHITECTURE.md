@@ -1,6 +1,6 @@
 # API-архитектура OpenStream TWS
 
-> **Версия:** `1.1.1` (Stable API + Zero-Drop Monitoring)  
+> **Версия:** `1.1.2` (Stable API + Zero-Drop Monitoring + Configurable Auto-Test)  
 > **OpenAPI 3.1:** `GET /api/tws/v1/openapi.json`
 
 ## 1. Аутентификация и права (Scopes)
@@ -40,6 +40,6 @@
 Требует `HttpOnly; SameSite=Strict` cookie-сессию + `X-CSRF-Token` на мутирующие запросы:
 - Сессии: `POST /login`, `POST /logout`, `GET /me`, `POST /sessions/revoke-all`.
 - Обзор и трекеры: `GET /overview`, `GET /trackers`, `PATCH /trackers/{id}` (мастер нормализации Cookie, `external_gateway_url` + `external_gateway_token`, `feed_interval_secs`, автоматическая инвалидация поискового кэша), `POST /trackers/{id}/test`, `POST /trackers/{id}/relogin`, `POST /trackers/{id}/reset`, `POST /trackers/{id}/diagnose` (проверка главной, поиска и External Gateway).
-- Автономный мониторинг и Webhooks (SQLite Outbox): `POST /feed/run`, `GET/POST /webhooks`, `PATCH/DELETE /webhooks/{id}`, `POST /webhooks/{id}/test`, `GET /webhooks/deliveries`, `POST /webhooks/deliveries/{id}/retry`.
+- Автономный мониторинг, автотест и Webhooks (SQLite Outbox): `POST /feed/run`, `GET/PATCH /autotest`, `POST /autotest/run`, `GET/POST /webhooks`, `PATCH/DELETE /webhooks/{id}`, `POST /webhooks/{id}/test`, `GET /webhooks/deliveries`, `POST /webhooks/deliveries/{id}/retry`.
 - Декларативные YAML-адаптеры (Hot-Reload): `GET /adapters/catalog`, `GET/POST /adapters`, `DELETE /adapters/{slug}`, `POST /adapters/reload`.
 - Ключи, кэш, логи: `GET/POST /api/admin/api-keys`, `POST /api-keys/{id}/reveal`, `DELETE /api-keys/{id}`, `POST /cache/clear`, `GET /logs`.

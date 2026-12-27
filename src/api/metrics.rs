@@ -34,6 +34,7 @@ pub async fn prometheus_metrics(
     let outbox = state.history.webhook_outbox_stats_async().await;
     let history_dropped = state.engine.history_dropped_batches();
     let feed = state.feed.status().await;
+    let autotest = state.autotest.status().await;
     let trackers = state.store.trackers().await;
 
     let mut out = String::with_capacity(2048);
@@ -83,6 +84,22 @@ pub async fn prometheus_metrics(
     out.push_str("# HELP tws_feed_last_fetched_releases Releases fetched during the last feed run.\n");
     out.push_str("# TYPE tws_feed_last_fetched_releases gauge\n");
     out.push_str(&format!("tws_feed_last_fetched_releases {}\n", feed.last_fetched_releases));
+
+    out.push_str("# HELP tws_autotest_enabled Whether background tracker auto-test is enabled.\n");
+    out.push_str("# TYPE tws_autotest_enabled gauge\n");
+    out.push_str(&format!("tws_autotest_enabled {}\n", if autotest.config.enabled { 1 } else { 0 }));
+
+    out.push_str("# HELP tws_autotest_runs_total Total tracker auto-test runs completed.\n");
+    out.push_str("# TYPE tws_autotest_runs_total counter\n");
+    out.push_str(&format!("tws_autotest_runs_total {}\n", autotest.runs_total));
+
+    out.push_str("# HELP tws_autotest_last_passed Trackers that passed the last auto-test run.\n");
+    out.push_str("# TYPE tws_autotest_last_passed gauge\n");
+    out.push_str(&format!("tws_autotest_last_passed {}\n", autotest.last_passed));
+
+    out.push_str("# HELP tws_autotest_last_failed Trackers that failed the last auto-test run.\n");
+    out.push_str("# TYPE tws_autotest_last_failed gauge\n");
+    out.push_str(&format!("tws_autotest_last_failed {}\n", autotest.last_failed));
 
     out.push_str("# HELP tws_webhook_outbox_pending Pending webhook deliveries in SQLite outbox.\n");
     out.push_str("# TYPE tws_webhook_outbox_pending gauge\n");

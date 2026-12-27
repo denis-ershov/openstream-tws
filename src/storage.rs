@@ -6,8 +6,8 @@ use tokio::sync::RwLock;
 
 use crate::crypto::{generate_token, SecretBox};
 use crate::models::{
-    default_api_scopes, ApiKeyPublicView, ApiKeyRecord, PersistedState, TrackerConfig,
-    WebhookPublicView, WebhookRecord,
+    default_api_scopes, ApiKeyPublicView, ApiKeyRecord, AutoTestConfig, PersistedState,
+    TrackerConfig, WebhookPublicView, WebhookRecord,
 };
 
 #[derive(Debug, Clone)]
@@ -47,6 +47,7 @@ impl StateStore {
                 trackers: default_trackers(default_timeout_secs),
                 api_keys: Vec::new(),
                 webhooks: Vec::new(),
+                auto_test: None,
             }
         };
 
@@ -379,6 +380,24 @@ impl StateStore {
     /// Синхронное чтение списка вебхуков для выделенного OS-потока `tws-history-writer`.
     pub fn webhooks_blocking(&self) -> Vec<WebhookRecord> {
         self.inner.blocking_read().webhooks.clone()
+    }
+
+    pub async fn auto_test_config(&self, fallback: AutoTestConfig) -> AutoTestConfig {
+        self.inner
+            .read()
+            .await
+            .auto_test
+            .clone()
+            .unwrap_or(fallback)
+            .sanitized()
+    }
+
+    pub async fn save_auto_test_config(&self, cfg: AutoTestConfig) -> anyhow::Result<AutoTestConfig> {
+        let clean = cfg.sanitized();
+        let mut guard = self.inner.write().await;
+        guard.auto_test = Some(clean.clone());
+        Self::write_atomic(&self.path, &guard)?;
+        Ok(clean)
     }
 
     pub async fn get_webhook_by_id(&self, id: &str) -> Option<WebhookRecord> {
