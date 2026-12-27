@@ -31,18 +31,19 @@ impl Resolve for SafeDnsResolver {
                 return Err(Box::new(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,
                     format!("SSRF blocked: forbidden host '{host}'"),
-                )) as Box<dyn std::error::Error + Send + Sync>);
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
             }
 
-            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
-                .await?
-                .collect();
+            let addrs: Vec<SocketAddr> =
+                tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
 
             if addrs.is_empty() {
                 return Err(Box::new(std::io::Error::new(
                     std::io::ErrorKind::AddrNotAvailable,
                     format!("DNS returned no addresses for '{host}'"),
-                )) as Box<dyn std::error::Error + Send + Sync>);
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
             }
 
             for addr in &addrs {
@@ -53,7 +54,8 @@ impl Resolve for SafeDnsResolver {
                             "SSRF blocked: host '{host}' resolved to private/local IP {}",
                             addr.ip()
                         ),
-                    )) as Box<dyn std::error::Error + Send + Sync>);
+                    ))
+                        as Box<dyn std::error::Error + Send + Sync>);
                 }
             }
 
@@ -69,6 +71,7 @@ struct ClientFingerprint {
     proxy_url: Option<String>,
     allow_insecure_tls: bool,
     mirrors: Vec<String>,
+    authenticated: bool,
 }
 
 impl ClientFingerprint {
@@ -83,6 +86,7 @@ impl ClientFingerprint {
                 .map(ToOwned::to_owned),
             allow_insecure_tls: cfg.allow_insecure_tls,
             mirrors: cfg.mirrors.clone(),
+            authenticated: cfg.has_credentials(),
         }
     }
 }
@@ -165,13 +169,29 @@ pub fn host_matches_mirrors(host: &str, allowed_hosts: &[String]) -> bool {
         .any(|allowed| target == *allowed || target.ends_with(&format!(".{allowed}")))
 }
 
-fn build_safe_search_redirect_policy() -> RedirectPolicy {
-    RedirectPolicy::custom(|attempt| {
+fn build_safe_search_redirect_policy(authenticated: bool) -> RedirectPolicy {
+    RedirectPolicy::custom(move |attempt| {
         if attempt.previous().len() >= MAX_REDIRECT_HOPS {
             return attempt.error("Too many redirects");
         }
         let scheme = attempt.url().scheme().to_string();
         let host = attempt.url().host_str().map(ToOwned::to_owned);
+        if scheme == "http"
+            && attempt
+                .previous()
+                .last()
+                .is_some_and(|url| url.scheme() == "https")
+        {
+            return attempt.error("Переход с HTTPS на HTTP запрещён");
+        }
+        if authenticated
+            && attempt
+                .previous()
+                .first()
+                .is_some_and(|url| url.origin() != attempt.url().origin())
+        {
+            return attempt.error("Смена источника при авторизации запрещена");
+        }
         if scheme != "http" && scheme != "https" {
             return attempt.error(format!("Disallowed redirect scheme: {scheme}"));
         }
@@ -183,7 +203,10 @@ fn build_safe_search_redirect_policy() -> RedirectPolicy {
     })
 }
 
-fn build_safe_download_redirect_policy(allowed_hosts: Vec<String>) -> RedirectPolicy {
+fn build_safe_download_redirect_policy(
+    allowed_hosts: Vec<String>,
+    authenticated: bool,
+) -> RedirectPolicy {
     RedirectPolicy::custom(move |attempt| {
         if attempt.previous().len() >= MAX_REDIRECT_HOPS {
             return attempt.error("Too many redirects");
@@ -194,6 +217,22 @@ fn build_safe_download_redirect_policy(allowed_hosts: Vec<String>) -> RedirectPo
         if scheme == "magnet" {
             return attempt.stop();
         }
+        if scheme == "http"
+            && attempt
+                .previous()
+                .last()
+                .is_some_and(|url| url.scheme() == "https")
+        {
+            return attempt.error("Переход с HTTPS на HTTP запрещён");
+        }
+        if authenticated
+            && attempt
+                .previous()
+                .first()
+                .is_some_and(|url| url.origin() != attempt.url().origin())
+        {
+            return attempt.error("Смена источника при авторизации запрещена");
+        }
         if scheme != "http" && scheme != "https" {
             return attempt.error(format!("Disallowed download redirect scheme: {scheme}"));
         }
@@ -201,7 +240,9 @@ fn build_safe_download_redirect_policy(allowed_hosts: Vec<String>) -> RedirectPo
             return attempt.error("Download redirect URL missing host");
         };
         if is_forbidden_host(&h) {
-            return attempt.error(format!("SSRF blocked download redirect to forbidden host: {h}"));
+            return attempt.error(format!(
+                "SSRF blocked download redirect to forbidden host: {h}"
+            ));
         }
         if !allowed_hosts.is_empty() && !host_matches_mirrors(&h, &allowed_hosts) {
             return attempt.error(format!(
@@ -254,12 +295,18 @@ fn apply_common_builder(
 }
 
 pub fn build_search_client(cfg: &TrackerConfig) -> anyhow::Result<Client> {
-    apply_common_builder(cfg, build_safe_search_redirect_policy())
+    apply_common_builder(
+        cfg,
+        build_safe_search_redirect_policy(cfg.has_credentials()),
+    )
 }
 
 pub fn build_download_client(cfg: &TrackerConfig) -> anyhow::Result<Client> {
     let hosts = mirror_hosts(&cfg.mirrors);
-    apply_common_builder(cfg, build_safe_download_redirect_policy(hosts))
+    apply_common_builder(
+        cfg,
+        build_safe_download_redirect_policy(hosts, cfg.has_credentials()),
+    )
 }
 
 /// Потоковое чтение HTTP-тела с жёстким лимитом памяти (прерывается до аллокации большого буфера).
@@ -567,7 +614,9 @@ mod tests {
             b"d4:infod4:name4:test12:piece lengthi16384e6:pieces20:12345678901234567890ee"
         ));
         // HTML-страница / мусор
-        assert!(!validate_bencode_torrent(b"<!doctype html><html>denied</html>"));
+        assert!(!validate_bencode_torrent(
+            b"<!doctype html><html>denied</html>"
+        ));
         assert!(!validate_bencode_torrent(b"d3:foo3:bare"));
     }
 
@@ -582,8 +631,8 @@ mod tests {
 
     #[tokio::test]
     async fn read_body_prefix_truncates_large_pages_without_dropping_body() {
-        use axum::routing::get;
         use axum::Router;
+        use axum::routing::get;
 
         let big = format!("<html><body>{}</body></html>", "A".repeat(120 * 1024));
         let big_clone = big.clone();

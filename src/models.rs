@@ -39,6 +39,23 @@ pub struct TrackerConfig {
     pub session_updated_at: Option<DateTime<Utc>>,
 }
 
+impl TrackerConfig {
+    pub fn has_credentials(&self) -> bool {
+        self.username.is_some()
+            || self.password_enc.is_some()
+            || self.cookie_enc.is_some()
+            || self.session_cookie_enc.is_some()
+    }
+
+    pub fn permitted_mirrors(&self) -> &[String] {
+        if self.has_credentials() {
+            &self.mirrors[..self.mirrors.len().min(1)]
+        } else {
+            &self.mirrors
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrackerCapabilities {
@@ -303,6 +320,8 @@ pub struct ProwlarrReleaseDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub download_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub download_grant: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub magnet_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub info_hash: Option<String>,
@@ -323,6 +342,8 @@ pub struct ProwlarrReleaseDto {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct TrackerSearchDiagnostic {
+    #[serde(default)]
+    pub skipped: bool,
     pub indexer_id: u32,
     pub slug: String,
     pub name: String,

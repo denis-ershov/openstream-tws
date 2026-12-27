@@ -1,15 +1,82 @@
-use reqwest::header::CONTENT_TYPE;
 use reqwest::Client;
+use reqwest::header::CONTENT_TYPE;
 use scraper::{Html, Selector};
 
-use crate::encoding::{decode_html, encode_form_body, encode_query_component, TrackerEncoding};
+use crate::encoding::{TrackerEncoding, decode_html, encode_form_body, encode_query_component};
 use crate::models::{DownloadArtifact, SearchRequest, TrackerConfig, TrackerRelease};
 use crate::trackers::{
-    auth_headers, default_download, extract_info_hash, extract_set_cookies,
-    infer_video_categories, parse_size_bytes, parse_u32, resolve_url, transport_get_html,
-    BoxFuture, TrackerAdapter, TrackerAuthContext,
+    BoxFuture, TrackerAdapter, TrackerAuthContext, auth_headers, default_download,
+    extract_info_hash, extract_set_cookies, infer_video_categories, parse_size_bytes, parse_u32,
+    resolve_url, transport_get_html,
 };
-use crate::transport::{read_body_limited, AccessState, TransportError, MAX_HTML_BYTES};
+use crate::transport::{
+    AccessState, MAX_HTML_BYTES, TransportError, classify_html_body, classify_http_response,
+    read_body_limited,
+};
+
+fn checked_login(
+    status: reqwest::StatusCode,
+    headers: &reqwest::header::HeaderMap,
+    html: &str,
+) -> Result<String, TransportError> {
+    if !status.is_success() {
+        return Err(classify_http_response("Kinozal (M)", status, headers, html));
+    }
+    if let Some(err) = classify_html_body("kinozal", "Kinozal (M)", html, true) {
+        return Err(err);
+    }
+    let lower = html.to_lowercase();
+    let cookie = extract_set_cookies(headers);
+    if lower.contains("неверный логин")
+        || lower.contains("div class=\"red\"")
+        || !lower.contains("logout.php")
+    {
+        return Err(TransportError::new(
+            AccessState::AuthenticationRequired,
+            "Kinozal не подтвердил вход",
+        )
+        .with_status(status.as_u16()));
+    }
+    cookie
+        .filter(|c| {
+            c.split(';').any(|pair| {
+                pair.split_once('=')
+                    .is_some_and(|(_, v)| !v.trim().is_empty())
+            })
+        })
+        .ok_or_else(|| {
+            TransportError::new(
+                AccessState::AuthenticationRequired,
+                "Kinozal не вернул сессию",
+            )
+        })
+}
+
+fn checked_results(
+    html: &str,
+    base: &str,
+    cfg: &TrackerConfig,
+) -> anyhow::Result<Vec<TrackerRelease>> {
+    let items = parse_kinozal_html(html, base, cfg);
+    if items.is_empty()
+        && ![
+            "ничего не найдено",
+            "нет раздач",
+            "поиск не дал результатов",
+            "не найдено",
+        ]
+        .iter()
+        .any(|marker| html.to_lowercase().contains(marker))
+    {
+        return Err(TransportError::new(
+            AccessState::ParseError,
+            "Kinozal вернул неизвестную разметку",
+        )
+        .with_status(200)
+        .into());
+    }
+    Ok(items)
+}
 
 pub struct KinozalAdapter;
 
@@ -25,7 +92,8 @@ impl TrackerAdapter for KinozalAdapter {
         auth: &'a TrackerAuthContext,
     ) -> BoxFuture<'a, anyhow::Result<Option<String>>> {
         Box::pin(async move {
-            let (Some(user), Some(pass)) = (auth.username.as_deref(), auth.password.as_deref()) else {
+            let (Some(user), Some(pass)) = (auth.username.as_deref(), auth.password.as_deref())
+            else {
                 return Err(TransportError::new(
                     AccessState::AuthenticationRequired,
                     "Kinozal requires username and password (or manual cookie)",
@@ -44,17 +112,13 @@ impl TrackerAdapter for KinozalAdapter {
                 .send()
                 .await
                 .map_err(|e| TransportError::from_reqwest(&e))?;
-            let cookie = extract_set_cookies(resp.headers());
+            let status = resp.status();
+            let headers = resp.headers().clone();
             let bytes = read_body_limited(resp, MAX_HTML_BYTES).await?;
             let html = decode_html(&bytes, TrackerEncoding::Windows1251);
-            if html.contains("Неверный логин") || html.contains("div class=\"red\"") {
-                return Err(TransportError::new(
-                    AccessState::AuthenticationRequired,
-                    "Kinozal login rejected",
-                )
-                .into());
-            }
-            Ok(cookie)
+            checked_login(status, &headers, &html)
+                .map(Some)
+                .map_err(Into::into)
         })
     }
 
@@ -72,7 +136,7 @@ impl TrackerAdapter for KinozalAdapter {
             let url = format!("{base}/browse.php?s={q}&g=0&c=0&v=0&d=0&w=0&t=0&f=0");
             let html_text =
                 transport_get_html(client, &url, cfg, auth, TrackerEncoding::Windows1251).await?;
-            Ok(parse_kinozal_html(&html_text, base, cfg))
+            checked_results(&html_text, base, cfg)
         })
     }
 
@@ -90,7 +154,7 @@ impl TrackerAdapter for KinozalAdapter {
             let url = format!("{base}/browse.php?s=&g=0&c=0&v=0&d=0&w=0&t=0&f=0&page={page}");
             let html_text =
                 transport_get_html(client, &url, cfg, auth, TrackerEncoding::Windows1251).await?;
-            let mut items = parse_kinozal_html(&html_text, base, cfg);
+            let mut items = checked_results(&html_text, base, cfg)?;
             if limit > 0 && items.len() > limit {
                 items.truncate(limit);
             }
@@ -108,30 +172,36 @@ impl TrackerAdapter for KinozalAdapter {
         Box::pin(async move {
             // Kinozal (M) умеет отдавать infoHash через get_srv_details.php?action=2&id=<id>
             if let Ok(parsed) = url::Url::parse(&resolve_url(base_url, target))
-                && let Some((_, id)) = parsed.query_pairs().find(|(k, _)| k == "id") {
-                    let base = base_url.trim_end_matches('/');
-                    let details_url = format!("{base}/get_srv_details.php?action=2&id={id}");
-                    if let Ok(resp) = client
-                        .get(&details_url)
-                        .headers(auth_headers(auth))
-                        .send()
-                        .await
-                        && resp.status().is_success()
-                            && let Ok(bytes) = read_body_limited(resp, MAX_HTML_BYTES).await {
-                                let html = decode_html(&bytes, TrackerEncoding::Windows1251);
-                                if let Some(hash) = extract_info_hash(&html) {
-                                    return Ok(DownloadArtifact::Magnet(format!(
-                                        "magnet:?xt=urn:btih:{hash}"
-                                    )));
-                                }
-                            }
+                && let Some((_, id)) = parsed.query_pairs().find(|(k, _)| k == "id")
+            {
+                let base = base_url.trim_end_matches('/');
+                let details_url = format!("{base}/get_srv_details.php?action=2&id={id}");
+                if let Ok(resp) = client
+                    .get(&details_url)
+                    .headers(auth_headers(auth))
+                    .send()
+                    .await
+                    && resp.status().is_success()
+                    && let Ok(bytes) = read_body_limited(resp, MAX_HTML_BYTES).await
+                {
+                    let html = decode_html(&bytes, TrackerEncoding::Windows1251);
+                    if let Some(hash) = extract_info_hash(&html) {
+                        return Ok(DownloadArtifact::Magnet(format!(
+                            "magnet:?xt=urn:btih:{hash}"
+                        )));
+                    }
                 }
+            }
             default_download(client, base_url, auth, target).await
         })
     }
 }
 
-pub fn parse_kinozal_html(html_text: &str, base_url: &str, cfg: &TrackerConfig) -> Vec<TrackerRelease> {
+pub fn parse_kinozal_html(
+    html_text: &str,
+    base_url: &str,
+    cfg: &TrackerConfig,
+) -> Vec<TrackerRelease> {
     let doc = Html::parse_document(html_text);
     let row_sel = Selector::parse("table > tbody > tr").unwrap();
     let link_sel = Selector::parse("td.nam a[href^=\"/details.php?\"]").unwrap();
@@ -195,6 +265,44 @@ mod tests {
     use crate::storage::default_trackers;
 
     #[test]
+    fn login_requires_positive_evidence() {
+        use reqwest::StatusCode;
+        let mut headers = reqwest::header::HeaderMap::new();
+        assert!(checked_login(StatusCode::OK, &headers, "logout.php").is_err());
+        headers.insert("set-cookie", "session=fixture".parse().unwrap());
+        for (code, state) in [
+            (401, AccessState::SessionExpired),
+            (403, AccessState::AccessDenied),
+            (429, AccessState::RateLimited),
+        ] {
+            let err = checked_login(StatusCode::from_u16(code).unwrap(), &headers, "logout.php")
+                .unwrap_err();
+            assert_eq!(err.state, state);
+        }
+        headers.insert("cf-mitigated", "challenge".parse().unwrap());
+        assert_eq!(
+            checked_login(StatusCode::FORBIDDEN, &headers, "")
+                .unwrap_err()
+                .state,
+            AccessState::ChallengeRequired
+        );
+        headers.remove("cf-mitigated");
+        assert!(checked_login(StatusCode::OK, &headers, "login").is_err());
+        assert!(checked_login(StatusCode::OK, &headers, "logout.php").is_ok());
+    }
+
+    #[test]
+    fn empty_results_are_distinct_from_unknown_markup() {
+        let cfg = default_trackers(12).remove(3);
+        assert!(checked_results("<html>error</html>", "https://example.org", &cfg).is_err());
+        assert!(
+            checked_results("Ничего не найдено", "https://example.org", &cfg)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn parses_kinozal_sample_row() {
         let html = r#"
         <table>
@@ -209,7 +317,10 @@ mod tests {
             </tr>
           </tbody>
         </table>"#;
-        let cfg = default_trackers(12).into_iter().find(|t| t.slug == "kinozal").unwrap();
+        let cfg = default_trackers(12)
+            .into_iter()
+            .find(|t| t.slug == "kinozal")
+            .unwrap();
         let items = parse_kinozal_html(html, "https://kinozal.me", &cfg);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].guid, "https://kinozal.me/details.php?id=2049123");

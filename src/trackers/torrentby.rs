@@ -1,11 +1,11 @@
 use reqwest::Client;
 use scraper::{Html, Selector};
 
-use crate::encoding::{encode_query_component, TrackerEncoding};
+use crate::encoding::{TrackerEncoding, encode_query_component};
 use crate::models::{SearchRequest, TrackerConfig, TrackerRelease};
 use crate::trackers::{
-    extract_info_hash, infer_video_categories, parse_size_bytes, parse_u32, resolve_url,
-    transport_get_html, BoxFuture, TrackerAdapter, TrackerAuthContext,
+    BoxFuture, TrackerAdapter, TrackerAuthContext, extract_info_hash, infer_video_categories,
+    parse_size_bytes, parse_u32, resolve_url, transport_get_html,
 };
 
 pub struct TorrentByAdapter;
@@ -194,6 +194,8 @@ mod tests {
     fn detects_torrentby_captcha_page() {
         let html = r#"<form method="POST" action="https://torrent.by/ban_free/"><img src="https://torrent.by/captcha_no_bd.png" /></form>"#;
         assert!(is_torrentby_captcha(html));
-        assert!(!is_torrentby_captcha("<table><tr class=\"ttable_col1\"></tr></table>"));
+        assert!(!is_torrentby_captcha(
+            "<table><tr class=\"ttable_col1\"></tr></table>"
+        ));
     }
 }

@@ -96,9 +96,8 @@ pub fn parse_release_metadata(title: &str) -> ReleaseMetadata {
     let is_proper = has_word(&lower, "proper");
     let is_repack = is_video && has_word(&lower, "repack");
     let is_remux = lower.contains("remux");
-    let is_updated = lower.contains("обновляем")
-        || lower.contains("обновляется")
-        || lower.contains("updating");
+    let is_updated =
+        lower.contains("обновляем") || lower.contains("обновляется") || lower.contains("updating");
     let release_group = extract_release_group(title);
     let normalized_title = normalize_title(title);
 
@@ -240,9 +239,10 @@ fn extract_year(title: &str) -> Option<u16> {
     let mut best: Option<u16> = None;
     for cap in re.captures_iter(title) {
         if let Ok(y) = cap[1].parse::<u16>()
-            && (1920..=2035).contains(&y) {
-                best = Some(y);
-            }
+            && (1920..=2035).contains(&y)
+        {
+            best = Some(y);
+        }
     }
     best
 }
@@ -313,8 +313,10 @@ fn extract_season_and_episodes(title: &str, lower: &str) -> (Option<u32>, Option
 
     // Сезон 1 / 1 сезон / S01 / Season 2
     let re_season = RE_SEASON_RU.get_or_init(|| {
-        Regex::new(r"(?i)(?:\bS(\d{1,2})\b|\bseason\s*(\d{1,2})\b|сезон\s*(\d{1,2})|(\d{1,2})\s*сезон)")
-            .unwrap()
+        Regex::new(
+            r"(?i)(?:\bS(\d{1,2})\b|\bseason\s*(\d{1,2})\b|сезон\s*(\d{1,2})|(\d{1,2})\s*сезон)",
+        )
+        .unwrap()
     });
     let season = re_season.captures(title).and_then(|c| {
         c.get(1)
@@ -385,19 +387,21 @@ fn extract_season_and_episodes(title: &str, lower: &str) -> (Option<u32>, Option
     });
     if season.is_none()
         && let Some(cap) = re_anime_abs.captures(title)
-            && let Ok(ep) = cap[1].parse::<u32>()
-                && ep > 0 && ep < 1900 {
-                    return (
-                        None,
-                        Some(EpisodeRange {
-                            from: ep,
-                            to: None,
-                            total: None,
-                            is_full_season: false,
-                            is_absolute: true,
-                        }),
-                    );
-                }
+        && let Ok(ep) = cap[1].parse::<u32>()
+        && ep > 0
+        && ep < 1900
+    {
+        return (
+            None,
+            Some(EpisodeRange {
+                from: ep,
+                to: None,
+                total: None,
+                is_full_season: false,
+                is_absolute: true,
+            }),
+        );
+    }
 
     (season, None)
 }
@@ -523,7 +527,11 @@ fn extract_audio_codecs(lower: &str) -> Vec<String> {
     } else if has_word(lower, "dts") {
         push_unique(&mut out, "DTS");
     }
-    if lower.contains("e-ac3") || lower.contains("eac3") || lower.contains("ddp") || lower.contains("dd+") {
+    if lower.contains("e-ac3")
+        || lower.contains("eac3")
+        || lower.contains("ddp")
+        || lower.contains("dd+")
+    {
         push_unique(&mut out, "EAC3");
     } else if has_word(lower, "ac3") || has_word(lower, "dd") || lower.contains("dolby digital") {
         push_unique(&mut out, "AC3");
@@ -570,8 +578,8 @@ fn extract_release_group(title: &str) -> Option<String> {
     }
 
     // `Dune.Part.Two.2024.2160p.WEB-DL.DDP5.1.Atmos.DV.H.265-FLUX`
-    let re_suffix = RE_DASH_SUFFIX
-        .get_or_init(|| Regex::new(r"-([A-Za-z][A-Za-z0-9]{1,18})\s*$").unwrap());
+    let re_suffix =
+        RE_DASH_SUFFIX.get_or_init(|| Regex::new(r"-([A-Za-z][A-Za-z0-9]{1,18})\s*$").unwrap());
     if let Some(cap) = re_suffix.captures(title) {
         let grp = cap[1].trim();
         let lower = grp.to_ascii_lowercase();
@@ -785,8 +793,7 @@ mod tests {
 
     #[test]
     fn parses_scene_flags_audio_codecs_and_explicit_sdr() {
-        let title =
-            "Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.PROPER.REPACK.SDR.TrueHD.Atmos.7.1.HEVC-FLUX";
+        let title = "Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.PROPER.REPACK.SDR.TrueHD.Atmos.7.1.HEVC-FLUX";
         let m = parse_release_metadata(title);
         assert_eq!(m.normalized_title.as_deref(), Some("Dune Part Two 2024"));
         assert_eq!(m.dynamic_range, DynamicRange::Sdr);

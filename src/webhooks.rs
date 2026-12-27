@@ -82,8 +82,10 @@ impl WebhookDispatcher {
     /// Выполняет один цикл параллельной отправки готовых задач из SQLite Outbox.
     pub async fn process_due_batch(&self) {
         let hist = Arc::clone(&self.history);
-        let due = match tokio::task::spawn_blocking(move || hist.due_webhook_deliveries(OUTBOX_BATCH_SIZE))
-            .await
+        let due = match tokio::task::spawn_blocking(move || {
+            hist.due_webhook_deliveries(OUTBOX_BATCH_SIZE)
+        })
+        .await
         {
             Ok(Ok(items)) => items,
             _ => return,
@@ -119,7 +121,7 @@ impl WebhookDispatcher {
             .await
             .ok_or_else(|| anyhow::anyhow!("Webhook not found"))?;
         validate_mirror_url(&hook.url)?;
-        let secret = self.store.decrypt_opt(&hook.secret_enc);
+        let secret = self.store.webhook_secret(&hook.secret_enc)?;
         let payload = serde_json::json!({
             "app": "OpenStream TWS",
             "version": env!("CARGO_PKG_VERSION"),
@@ -128,12 +130,22 @@ impl WebhookDispatcher {
             "timestamp": chrono::Utc::now().to_rfc3339(),
         });
         let body = serde_json::to_vec(&payload)?;
-        let res = deliver_raw(&self.client, &hook.url, secret.as_deref(), "webhook.test", &body).await;
+        let res = deliver_raw(
+            &self.client,
+            &hook.url,
+            secret.as_deref(),
+            "webhook.test",
+            &body,
+        )
+        .await;
         let status_str = match &res {
             Ok(code) => format!("ok:{code}"),
             Err((_, err)) => format!("err:{err}"),
         };
-        let _ = self.store.record_webhook_delivery(&hook.id, &status_str).await;
+        let _ = self
+            .store
+            .record_webhook_delivery(&hook.id, &status_str)
+            .await;
         res.map_err(|(_, msg)| anyhow::anyhow!(msg))
     }
 }
@@ -164,22 +176,32 @@ async fn deliver_outbox_item(
         let attempts = delivery.attempts;
         let max = delivery.max_attempts;
         let _ = tokio::task::spawn_blocking(move || {
-            let _ = h.mark_webhook_failed(id, attempts, max.max(attempts + 1), None, "Webhook disabled", 300);
+            let _ = h.mark_webhook_failed(
+                id,
+                attempts,
+                max.max(attempts + 1),
+                None,
+                "Webhook disabled",
+                300,
+            );
         })
         .await;
         return;
     }
 
-    let secret = store.decrypt_opt(&hook.secret_enc);
-    let res = deliver_raw(
-        client,
-        &hook.url,
-        secret.as_deref(),
-        &delivery.event_type,
-        delivery.payload_json.as_bytes(),
-    )
-    .await;
-
+    let res = match store.webhook_secret(&hook.secret_enc) {
+        Ok(secret) => {
+            deliver_raw(
+                client,
+                &hook.url,
+                secret.as_deref(),
+                &delivery.event_type,
+                delivery.payload_json.as_bytes(),
+            )
+            .await
+        }
+        Err(_) => Err((None, "Секрет подписи недоступен".to_string())),
+    };
     match res {
         Ok(code) => {
             let h = Arc::clone(history);
@@ -200,7 +222,8 @@ async fn deliver_outbox_item(
             let max = delivery.max_attempts;
             let err_clone = err_msg.clone();
             let _ = tokio::task::spawn_blocking(move || {
-                let _ = h.mark_webhook_failed(id, next_attempt, max, status_code, &err_clone, backoff);
+                let _ =
+                    h.mark_webhook_failed(id, next_attempt, max, status_code, &err_clone, backoff);
             })
             .await;
             let _ = store
@@ -264,7 +287,7 @@ async fn deliver_raw(
         .body(body.to_vec())
         .send()
         .await
-        .map_err(|e| (None, e.to_string()))?;
+        .map_err(|_| (None, "Ошибка доставки".to_string()))?;
     let code = resp.status().as_u16();
     if resp.status().is_success() {
         Ok(code)

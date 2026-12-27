@@ -1,14 +1,14 @@
 use std::net::SocketAddr;
 
+use axum::Json;
 use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::header::{RETRY_AFTER, SET_COOKIE};
 use axum::http::{Extensions, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use serde::Deserialize;
 
-use crate::api::tws::{filter_and_enrich, resolve_tracker_ids, TwsFilterParams, TwsSearchResponse};
-use crate::api::{AppState, ADMIN_SESSION_COOKIE};
+use crate::api::tws::{TwsFilterParams, TwsSearchResponse, filter_and_enrich, resolve_tracker_ids};
+use crate::api::{ADMIN_SESSION_COOKIE, AppState};
 use crate::models::{AutoTestConfig, SearchRequest, TrackerConfig, TrackerPublicView};
 use crate::security::{
     constant_time_secret_eq, evaluate_security_posture, extract_client_ip, validate_gateway_url,
@@ -123,7 +123,7 @@ async fn to_public_view(state: &AppState, t: TrackerConfig) -> TrackerPublicView
         enabled: t.enabled,
         requires_auth: t.requires_auth,
         mirrors: t.mirrors,
-        proxy_url: t.proxy_url,
+        proxy_url: t.proxy_url.map(|_| "••••••••".to_string()),
         allow_insecure_tls: t.allow_insecure_tls,
         timeout_secs: t.timeout_secs,
         rate_limit_per_min: t.rate_limit_per_min,
@@ -247,7 +247,12 @@ pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Respon
             "tws_admin_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0",
         ),
     );
-    (StatusCode::OK, resp_headers, Json(serde_json::json!({ "ok": true }))).into_response()
+    (
+        StatusCode::OK,
+        resp_headers,
+        Json(serde_json::json!({ "ok": true })),
+    )
+        .into_response()
 }
 
 pub async fn revoke_all_sessions(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -382,7 +387,8 @@ pub async fn update_tracker(
         None
     };
 
-    let validated_proxy = if let Some(proxy) = body.proxy_url {
+    let validated_proxy = if let Some(proxy) = body.proxy_url.filter(|v| v != "••••••••")
+    {
         let trimmed = proxy.trim();
         if trimmed.is_empty() {
             Some(None)
@@ -431,12 +437,23 @@ pub async fn update_tracker(
             if let Some(cleaned) = validated_mirrors
                 && !cleaned.is_empty()
             {
+                anyhow::ensure!(
+                    t.mirrors.first() == cleaned.first() || !t.has_credentials(),
+                    "Сначала очистите реквизиты прежнего зеркала"
+                );
                 t.mirrors = cleaned;
             }
             if let Some(proxy_opt) = validated_proxy {
                 t.proxy_url = proxy_opt;
             }
             if let Some(gw_opt) = validated_gateway {
+                if t.external_gateway_url != gw_opt {
+                    t.external_gateway_token_enc = None;
+                    anyhow::ensure!(
+                        gw_opt.is_none() || !t.has_credentials(),
+                        "Сначала очистите реквизиты трекера перед сменой шлюза"
+                    );
+                }
                 t.external_gateway_url = gw_opt;
             }
             if body.clear_external_gateway_token == Some(true) {
@@ -462,6 +479,23 @@ pub async fn update_tracker(
                     Some(fi.clamp(60, 86_400))
                 };
             }
+            let account_changed = body
+                .username
+                .as_ref()
+                .is_some_and(|user| user.trim() != t.username.as_deref().unwrap_or_default());
+            if account_changed {
+                t.password_enc = None;
+            }
+            if account_changed
+                || body.clear_password == Some(true)
+                || body.password.as_ref().is_some_and(|p| !p.is_empty())
+                || body.cookie.as_ref().is_some_and(|v| !v.trim().is_empty())
+            {
+                t.cookie_enc = None;
+                t.session_cookie_enc = None;
+                t.session_user_agent = None;
+                t.session_updated_at = None;
+            }
             if let Some(user) = body.username {
                 let trimmed = user.trim();
                 t.username = if trimmed.is_empty() {
@@ -482,8 +516,8 @@ pub async fn update_tracker(
                 t.session_updated_at = None;
             } else if let Some(raw_cookie) = body.cookie.filter(|s| !s.trim().is_empty()) {
                 // Мастер импорта cookie: понимает cURL, JSON-массив, заголовок Cookie: и чистую строку
-                let normalized =
-                    normalize_imported_cookie(&raw_cookie).unwrap_or_else(|| raw_cookie.trim().to_string());
+                let normalized = normalize_imported_cookie(&raw_cookie)
+                    .unwrap_or_else(|| raw_cookie.trim().to_string());
                 t.cookie_enc = Some(secret_box.encrypt(&normalized)?);
             }
             Ok(())
@@ -491,13 +525,22 @@ pub async fn update_tracker(
         .await;
 
     match updated {
+        Err(err) if err.to_string().starts_with("Сначала") => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error":err.to_string()})),
+        )
+            .into_response(),
         Ok(Some(tracker)) => {
             state.engine.evict_client(id).await;
             state.engine.reset_circuit(id).await;
             state.engine.invalidate_cache().await;
             state
                 .engine
-                .push_log("info", &tracker.slug, "Tracker settings updated (search cache invalidated)")
+                .push_log(
+                    "info",
+                    &tracker.slug,
+                    "Tracker settings updated (search cache invalidated)",
+                )
                 .await;
             Json(to_public_view(&state, tracker).await).into_response()
         }
@@ -620,14 +663,14 @@ pub async fn debug_search(
             indexer_ids,
             include_disabled: false,
             ignore_cooldown: false,
-            limit: 500,
+            limit: 0,
             bypass_cache: params.bypass_cache.unwrap_or(false),
         })
         .await;
 
     let total_before_filter = outcome.releases.len();
     let base_url = state.resolve_base_url(&headers);
-    let releases = filter_and_enrich(outcome.releases, &params, &base_url, None);
+    let releases = filter_and_enrich(outcome.releases, &params, &base_url);
     let total = releases.len();
 
     Json(TwsSearchResponse {
@@ -657,6 +700,17 @@ pub async fn create_api_key(
 ) -> Response {
     if let Err(code) = state.verify_admin_csrf(&headers).await {
         return auth_err(code);
+    }
+    if body
+        .scopes
+        .as_ref()
+        .is_some_and(|s| !crate::storage::StateStore::valid_scopes(s))
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error":"Некорректные права ключа"})),
+        )
+            .into_response();
     }
     match state.store.create_api_key(body.name, body.scopes).await {
         Ok((view, plain_key)) => {
@@ -868,13 +922,23 @@ pub async fn create_webhook(
     };
     match state
         .store
-        .create_webhook(body.name, clean_url, body.events, body.query_filter, body.secret)
+        .create_webhook(
+            body.name,
+            clean_url,
+            body.events,
+            body.query_filter,
+            body.secret,
+        )
         .await
     {
         Ok(view) => {
             state
                 .engine
-                .push_log("info", "webhooks", format!("Webhook created: {}", view.name))
+                .push_log(
+                    "info",
+                    "webhooks",
+                    format!("Webhook created: {}", view.name),
+                )
                 .await;
             (StatusCode::CREATED, Json(view)).into_response()
         }
@@ -958,7 +1022,10 @@ pub async fn test_webhook(
 }
 
 /// `GET /api/admin/webhooks/deliveries` — очередь SQLite Transactional Outbox и dead-letter.
-pub async fn list_webhook_deliveries(State(state): State<AppState>, headers: HeaderMap) -> Response {
+pub async fn list_webhook_deliveries(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
     if state.verify_admin_session(&headers).await.is_none() {
         return unauthorized();
     }
@@ -1054,7 +1121,10 @@ pub async fn save_declarative_adapter(
         .push_log(
             "info",
             "adapters",
-            format!("Declarative YAML adapter saved & hot-reloaded: {}", spec.slug),
+            format!(
+                "Declarative YAML adapter saved & hot-reloaded: {}",
+                spec.slug
+            ),
         )
         .await;
     (

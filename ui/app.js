@@ -127,12 +127,12 @@ const I18N = {
     'access.network_error': 'Ошибка сети',
     'access.parse_error': 'Ошибка парсинга',
     'access.unknown': 'Не проверен',
-    'hint.captcha_required': 'Откройте трекер в браузере, пройдите проверку и укажите Cookie или прокси в настройках.',
-    'hint.challenge_required': 'Трекер вернул антибот-проверку. Попробуйте другое зеркало, прокси или ручной Cookie.',
+    'hint.captcha_required': 'Сайт запросил CAPTCHA. Автоматический поиск приостановлен. Проверьте доступ на сайте.',
+    'hint.challenge_required': 'Трекер запросил проверку браузера. Откройте диагностику и проверьте доступ на сайте.',
     'hint.session_expired': 'Нажмите «Перелогин» или обновите Cookie в настройках трекера.',
     'hint.authentication_required': 'Укажите логин/пароль или ручной Cookie в настройках трекера.',
     'hint.rate_limited': 'Слишком частые запросы — действует временная пауза, снизьте лимит req/min.',
-    'hint.access_denied': 'Сервер трекера отклонил запрос (HTTP 403) — проверьте IP/прокси или зеркало.',
+    'hint.access_denied': 'Трекер отказал в доступе (HTTP 403). Проверьте права учётной записи.',
     'clients.changesTitle': 'Changes API · SSE · RSS',
     'clients.changesDesc': 'Инкрементальные события (SQLite WAL), потоковый SSE-поиск и RSS:',
     'clients.opsTitle': 'OpenAPI 3.1 & Prometheus',
@@ -261,6 +261,10 @@ const I18N = {
     'toast.copied': 'Скопировано в буфер обмена',
     'toast.cacheCleared': 'Кэш очищен',
     'toast.trackerSaved': 'Настройки трекера сохранены',
+    'diag.skipped': 'Пропущено во время паузы',
+    'diag.home': 'Главная',
+    'diag.probe': 'Проверка поиска',
+    'toast.scopeRequired': 'Выберите хотя бы одно право',
     'toast.keyCreated': 'API-ключ создан',
     'toast.keyDeleted': 'API-ключ удалён',
     'toast.sessionsRevoked': 'Все сессии завершены',
@@ -393,12 +397,12 @@ const I18N = {
     'access.network_error': 'Network error',
     'access.parse_error': 'Parse error',
     'access.unknown': 'Not tested',
-    'hint.captcha_required': 'Open tracker in browser, solve the check and set a Cookie or proxy in tracker settings.',
-    'hint.challenge_required': 'Tracker returned an anti-bot challenge. Try another mirror, proxy or manual Cookie.',
+    'hint.captcha_required': 'The site requires a CAPTCHA. Automatic search is paused. Check access on the site.',
+    'hint.challenge_required': 'Browser verification required. Open diagnostics and check access on the site.',
     'hint.session_expired': 'Click "Relogin" or update the manual Cookie in tracker settings.',
     'hint.authentication_required': 'Configure username/password or a manual Cookie in tracker settings.',
     'hint.rate_limited': 'Too many requests — temporary cooldown active, consider lowering req/min.',
-    'hint.access_denied': 'Tracker rejected request (HTTP 403) — check server IP, proxy or mirror.',
+    'hint.access_denied': 'Tracker denied access (HTTP 403). Check account permissions.',
     'clients.changesTitle': 'Changes API · SSE · RSS',
     'clients.changesDesc': 'Incremental events (SQLite WAL), SSE streaming search and RSS feed:',
     'clients.opsTitle': 'OpenAPI 3.1 & Prometheus',
@@ -527,6 +531,10 @@ const I18N = {
     'toast.copied': 'Copied to clipboard',
     'toast.cacheCleared': 'Cache cleared',
     'toast.trackerSaved': 'Tracker settings saved',
+    'diag.skipped': 'Skipped during cooldown',
+    'diag.home': 'Home page',
+    'diag.probe': 'Search probe',
+    'toast.scopeRequired': 'Select at least one permission',
     'toast.keyCreated': 'API key created',
     'toast.keyDeleted': 'API key deleted',
     'toast.sessionsRevoked': 'All sessions revoked',
@@ -1053,8 +1061,8 @@ function renderAutoTest() {
   if (resStrip) {
     const results = at.lastResults || [];
     resStrip.innerHTML = results.map((r) => {
-      const cls = r.ok ? 'ok' : (ATTENTION_STATES.has(r.accessState) ? 'warn' : 'err');
-      const extra = r.ok
+      const cls = r.skipped ? 'warn' : r.ok ? 'ok' : (ATTENTION_STATES.has(r.accessState) ? 'warn' : 'err');
+      const extra = r.skipped ? t('diag.skipped') : r.ok
         ? `${r.sampleCount ? `${r.sampleCount} · ` : ''}${r.latencyMs} ${t('sys.ms')}${r.viaGateway ? ' · GW' : ''}`
         : `${r.accessState}${r.httpStatus ? ` (${r.httpStatus})` : ''}${r.autoDisabled ? ' · OFF' : ''}`;
       return `<span class="badge ${cls}" title="${esc(r.error || r.mirror || '')}">${esc(r.name)}: ${esc(extra)}</span>`;
@@ -1150,7 +1158,8 @@ function renderTrackers() {
     if (caps.supportsImdb) capPills.push('<span class="badge info">IMDb</span>');
     if (caps.declarative) capPills.push('<span class="badge accent">YAML</span>');
 
-    const hintKey = `hint.${acc}`;
+    const needsLogin = tr.requires_auth && !tr.has_cookie && !tr.has_session && !(tr.username && tr.has_password);
+    const hintKey = needsLogin && acc === 'unknown' ? 'hint.authentication_required' : `hint.${acc}`;
     const hasHint = tr.enabled && Boolean(I18N[lang]?.[hintKey]);
     const hintCls = acc === 'access_denied' ? 'err' : 'warn';
     const showReset = tr.enabled && (st === 'circuit_open' || Boolean(h.retry_after_secs));
@@ -1211,11 +1220,11 @@ async function diagnoseTracker(id, btn) {
       <div class="card">
         <div class="tracker-head">
           <strong>${esc(m.mirror)}</strong>
-          <span class="badge ${m.accessState === 'available' ? 'ok' : 'warn'}">${esc(m.accessState)}${m.httpStatus ? ` (${m.httpStatus})` : ''}</span>
+          <span class="badge ${(m.searchAccessState || m.accessState) === 'available' ? 'ok' : 'warn'}">${esc(m.searchAccessState || m.accessState)}${(m.searchAccessState ? m.searchHttpStatus : m.httpStatus) ? ` (${m.searchAccessState ? m.searchHttpStatus : m.httpStatus})` : ''}</span>
         </div>
         <div class="tracker-meta mt-6">
-          <div>${t('trackers.latency')}: ${m.latencyMs} ${t('sys.ms')} · ${fmtBytes(m.bodyBytes)}${m.bodyTruncated ? ' (prefix)' : ''}${m.serverHeader ? ` · Server: ${esc(m.serverHeader)}` : ''}${m.cfRay ? ` · CF-Ray: ${esc(m.cfRay)}` : ''}</div>
-          ${m.searchAccessState ? `<div>Search probe: <strong>${esc(m.searchAccessState)}</strong>${m.searchHttpStatus ? ` (${m.searchHttpStatus})` : ''}${m.searchLatencyMs != null ? ` · ${m.searchLatencyMs} ${t('sys.ms')}` : ''}${m.searchError ? ` — ${esc(m.searchError)}` : ''}</div>` : ''}
+          <div>${t('diag.home')}: ${esc(m.accessState)} ${m.httpStatus || ''} · ${t('trackers.latency')}: ${m.latencyMs} ${t('sys.ms')} · ${fmtBytes(m.bodyBytes)}${m.bodyTruncated ? ' (prefix)' : ''}${m.serverHeader ? ` · Server: ${esc(m.serverHeader)}` : ''}${m.cfRay ? ` · CF-Ray: ${esc(m.cfRay)}` : ''}</div>
+          ${m.searchAccessState ? `<div>${t('diag.probe')}: <strong>${esc(m.searchAccessState)}</strong>${m.searchHttpStatus ? ` (${m.searchHttpStatus})` : ''}${m.searchLatencyMs != null ? ` · ${m.searchLatencyMs} ${t('sys.ms')}` : ''}${m.searchError ? ` — ${esc(m.searchError)}` : ''}</div>` : ''}
           ${m.gatewayTested ? `<div>External Gateway: <strong>${esc(m.gatewayAccessState || 'error')}</strong>${m.gatewayHttpStatus ? ` (${m.gatewayHttpStatus})` : ''}${m.gatewayLatencyMs != null ? ` · ${m.gatewayLatencyMs} ${t('sys.ms')}` : ''}${m.gatewayError ? ` — ${esc(m.gatewayError)}` : ''}</div>` : ''}
           ${m.error ? `<div class="error">${esc(m.error)}</div>` : ''}
           <div class="tracker-hint">${esc(m.recommendation)}</div>
@@ -1906,6 +1915,7 @@ $('#apikey-form').onsubmit = async (e) => {
   const name = $('#apikey-name').value.trim();
   if (!name) return;
   const scopes = $$('.scope-cb').filter((c) => c.checked).map((c) => c.value);
+  if (!scopes.length) return toast(t('toast.scopeRequired'));
   const res = await api('/api/admin/api-keys', {
     method: 'POST',
     body: JSON.stringify({ name, scopes }),

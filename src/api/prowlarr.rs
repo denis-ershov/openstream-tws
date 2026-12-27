@@ -1,8 +1,8 @@
+use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE, LOCATION};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use serde::Deserialize;
 
 use crate::api::AppState;
@@ -98,72 +98,57 @@ pub async fn search(
         })
         .await;
 
-    let base_url = state.resolve_base_url(&headers);
-    let api_key = params
-        .apikey
-        .or_else(|| {
-            headers
-                .get("x-api-key")
-                .and_then(|v| v.to_str().ok())
-                .map(ToOwned::to_owned)
-        })
-        .unwrap_or_default();
-
     let include_meta = params.include_metadata.unwrap_or(false);
-    let dtos: Vec<ProwlarrReleaseDto> = outcome
-        .releases
-        .into_iter()
-        .map(|rel| {
-            let metadata = if include_meta {
-                Some(parse_release_metadata(&rel.title))
-            } else {
-                None
-            };
-            let dl_target = rel.download_target.as_deref().unwrap_or(&rel.guid);
-            let download_url = if dl_target.starts_with("magnet:") {
-                None
-            } else {
-                Some(format!(
-                    "{}/{}/download?apikey={}&guid={}",
-                    base_url,
-                    rel.indexer_id,
-                    urlencoding::encode(&api_key),
-                    urlencoding::encode(dl_target)
-                ))
-            };
-            let categories = rel
-                .categories
-                .iter()
-                .map(|&id| ProwlarrCategoryDto {
-                    id,
-                    name: if (5000..6000).contains(&id) {
-                        "TV".to_string()
-                    } else {
-                        "Movies".to_string()
-                    },
-                })
-                .collect();
+    let mut dtos = Vec::new();
+    for rel in outcome.releases {
+        let metadata = if include_meta {
+            Some(parse_release_metadata(&rel.title))
+        } else {
+            None
+        };
+        let dl_target = rel.download_target.as_deref().unwrap_or(&rel.guid);
+        let (link, download_grant) = state
+            .compatibility_link(
+                &headers,
+                params.apikey.as_deref(),
+                rel.indexer_id,
+                dl_target,
+            )
+            .await;
+        let download_url = (!dl_target.starts_with("magnet:")).then_some(link);
+        let categories = rel
+            .categories
+            .iter()
+            .map(|&id| ProwlarrCategoryDto {
+                id,
+                name: if (5000..6000).contains(&id) {
+                    "TV".to_string()
+                } else {
+                    "Movies".to_string()
+                },
+            })
+            .collect();
 
-            ProwlarrReleaseDto {
-                title: rel.title,
-                guid: rel.guid,
-                info_url: rel.info_url,
-                download_url,
-                magnet_url: rel.magnet_url,
-                info_hash: rel.info_hash,
-                indexer: rel.indexer,
-                indexer_id: rel.indexer_id,
-                size: rel.size.unwrap_or(0),
-                seeders: rel.seeders.unwrap_or(0),
-                leechers: rel.leechers.unwrap_or(0),
-                publish_date: rel.publish_date.map(|d| d.to_rfc3339()),
-                protocol: "torrent".to_string(),
-                categories,
-                imdb_id: rel.imdb_id,
-                metadata,
-            }
-        })
-        .collect();
+        dtos.push(ProwlarrReleaseDto {
+            title: rel.title,
+            guid: rel.guid,
+            info_url: rel.info_url,
+            download_url,
+            download_grant,
+            magnet_url: rel.magnet_url,
+            info_hash: rel.info_hash,
+            indexer: rel.indexer,
+            indexer_id: rel.indexer_id,
+            size: rel.size.unwrap_or(0),
+            seeders: rel.seeders.unwrap_or(0),
+            leechers: rel.leechers.unwrap_or(0),
+            publish_date: rel.publish_date.map(|d| d.to_rfc3339()),
+            protocol: "torrent".to_string(),
+            categories,
+            imdb_id: rel.imdb_id,
+            metadata,
+        });
+    }
 
     Json(dtos).into_response()
 }
@@ -174,9 +159,19 @@ pub async fn download(
     headers: HeaderMap,
     Query(params): Query<ProwlarrDownloadParams>,
 ) -> Response {
-    if !state
-        .verify_api_auth_scoped(&headers, params.apikey.as_deref(), Some("download"))
-        .await
+    let grant_ok = match (
+        headers
+            .get("x-tws-download-grant")
+            .and_then(|v| v.to_str().ok()),
+        params.guid.as_ref().or(params.link.as_ref()),
+    ) {
+        (Some(grant), Some(target)) => state.store.allows_grant(grant, indexer_id, target).await,
+        _ => false,
+    };
+    if !grant_ok
+        && !state
+            .verify_api_auth_scoped(&headers, params.apikey.as_deref(), Some("download"))
+            .await
     {
         return (
             StatusCode::UNAUTHORIZED,
@@ -207,8 +202,7 @@ pub async fn download(
                 CONTENT_TYPE,
                 HeaderValue::from_static("application/x-bittorrent"),
             );
-            if let Ok(val) =
-                HeaderValue::from_str(&format!("attachment; filename=\"{filename}\""))
+            if let Ok(val) = HeaderValue::from_str(&format!("attachment; filename=\"{filename}\""))
             {
                 resp_headers.insert(CONTENT_DISPOSITION, val);
             }

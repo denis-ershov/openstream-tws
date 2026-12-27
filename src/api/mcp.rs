@@ -1,12 +1,12 @@
+use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use crate::api::tws::{filter_and_enrich, resolve_tracker_ids, TwsFilterParams};
 use crate::api::AppState;
+use crate::api::tws::{TwsFilterParams, filter_and_enrich, resolve_tracker_ids};
 use crate::models::SearchRequest;
 use crate::parser::parse_release_metadata;
 
@@ -80,8 +80,24 @@ pub async fn handle_mcp(
     Json(req): Json<JsonRpcRequest>,
 ) -> Response {
     let api_key = extract_bearer_or_api_key(&headers);
+    let scope = match req.method.as_str() {
+        "tools/call" if req.params["name"] == "tws_list_trackers" => "read_trackers",
+        "resources/read" if req.params["uri"] == "tws://trackers" => "read_trackers",
+        "initialize"
+        | "notifications/initialized"
+        | "ping"
+        | "tools/list"
+        | "resources/list"
+        | "prompts/list" => "",
+        _ => "search",
+    };
     let authed = match api_key.as_deref() {
-        Some(k) => state.store.verify_api_key_with_scope(k, Some("search")).await,
+        Some(k) => {
+            state
+                .store
+                .verify_api_key_with_scope(k, (!scope.is_empty()).then_some(scope))
+                .await
+        }
         None => state.verify_admin_session(&headers).await.is_some(),
     };
     if !authed {
@@ -181,7 +197,7 @@ pub async fn handle_mcp(
                 .cloned()
                 .unwrap_or_else(|| json!({}));
 
-            match dispatch_tool(&state, &headers, api_key.as_deref(), name, args).await {
+            match dispatch_tool(&state, &headers, name, args).await {
                 Ok(payload) => rpc_ok(
                     req.id,
                     json!({
@@ -283,7 +299,10 @@ fn build_prompt(name: &str, args: &Value) -> Option<Value> {
     match name {
         "find_best_release" => {
             let title = args.get("title").and_then(Value::as_str).unwrap_or("Dune");
-            let quality = args.get("quality").and_then(Value::as_str).unwrap_or("2160p,1080p");
+            let quality = args
+                .get("quality")
+                .and_then(Value::as_str)
+                .unwrap_or("2160p,1080p");
             Some(json!({
                 "description": "Find best release via OpenStream TWS",
                 "messages": [{
@@ -364,7 +383,6 @@ fn mcp_tools_schema() -> Value {
 async fn dispatch_tool(
     state: &AppState,
     headers: &HeaderMap,
-    api_key: Option<&str>,
     name: &str,
     args: Value,
 ) -> Result<Value, String> {
@@ -433,12 +451,12 @@ async fn dispatch_tool(
                     indexer_ids,
                     include_disabled: false,
                     ignore_cooldown: false,
-                    limit: 500,
+                    limit: 0,
                     bypass_cache: params.bypass_cache.unwrap_or(false),
                 })
                 .await;
             let base_url = state.resolve_base_url(headers);
-            let releases = filter_and_enrich(outcome.releases, &params, &base_url, api_key);
+            let releases = filter_and_enrich(outcome.releases, &params, &base_url);
             Ok(json!({
                 "query": query,
                 "total": releases.len(),

@@ -2,13 +2,13 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Duration, Utc};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use url::Url;
 
 use crate::models::{TrackerRelease, WebhookRecord};
-use crate::parser::{parse_release_metadata, ReleaseMetadata};
+use crate::parser::{ReleaseMetadata, parse_release_metadata};
 use crate::webhooks::webhook_matches_event;
 
 /// Структурированное представление набора серий/сезона для точного детектирования новых эпизодов.
@@ -202,14 +202,22 @@ pub fn compute_stable_release_id(rel: &TrackerRelease) -> String {
     compute_listing_id(rel)
 }
 
-fn ensure_column(conn: &Connection, table: &str, column: &str, col_def: &str) -> anyhow::Result<()> {
+fn ensure_column(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+    col_def: &str,
+) -> anyhow::Result<()> {
     let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
     let existing: Vec<String> = stmt
         .query_map([], |r| r.get::<_, String>(1))?
         .filter_map(Result::ok)
         .collect();
     if !existing.iter().any(|c| c.eq_ignore_ascii_case(column)) {
-        conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {col_def}"), [])?;
+        conn.execute(
+            &format!("ALTER TABLE {table} ADD COLUMN {column} {col_def}"),
+            [],
+        )?;
     }
     Ok(())
 }
@@ -354,7 +362,10 @@ impl ReleaseHistoryStore {
     }
 
     /// Фиксирует пачку найденных раздач (без постановки webhook-задач; удобно для тестов).
-    pub fn ingest_releases(&self, releases: &[TrackerRelease]) -> anyhow::Result<Vec<ReleaseEvent>> {
+    pub fn ingest_releases(
+        &self,
+        releases: &[TrackerRelease],
+    ) -> anyhow::Result<Vec<ReleaseEvent>> {
         self.ingest_releases_with_webhooks(releases, &[])
     }
 
@@ -412,7 +423,11 @@ impl ReleaseHistoryStore {
         .map_err(|e| anyhow::anyhow!("Feed atomic commit join error: {e}"))?
     }
 
-    pub fn changes_since(&self, cursor: i64, limit: usize) -> anyhow::Result<(Vec<ReleaseEvent>, i64)> {
+    pub fn changes_since(
+        &self,
+        cursor: i64,
+        limit: usize,
+    ) -> anyhow::Result<(Vec<ReleaseEvent>, i64)> {
         let lim = limit.clamp(1, 500) as i64;
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn.prepare(
@@ -496,7 +511,9 @@ impl ReleaseHistoryStore {
             .unwrap_or(0)
             .max(0) as u64;
         let total_events: u64 = conn
-            .query_row("SELECT COUNT(*) FROM release_events", [], |r| r.get::<_, i64>(0))
+            .query_row("SELECT COUNT(*) FROM release_events", [], |r| {
+                r.get::<_, i64>(0)
+            })
             .unwrap_or(0)
             .max(0) as u64;
         let latest_cursor: i64 = conn
@@ -549,7 +566,10 @@ impl ReleaseHistoryStore {
 
     // ---- Transactional Webhook Outbox ----
 
-    pub fn due_webhook_deliveries(&self, limit: usize) -> anyhow::Result<Vec<WebhookDeliveryRecord>> {
+    pub fn due_webhook_deliveries(
+        &self,
+        limit: usize,
+    ) -> anyhow::Result<Vec<WebhookDeliveryRecord>> {
         let now = Utc::now().to_rfc3339();
         let lim = limit.clamp(1, 500) as i64;
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
@@ -612,7 +632,10 @@ impl ReleaseHistoryStore {
         Ok(is_dead)
     }
 
-    pub fn list_webhook_deliveries(&self, limit: usize) -> anyhow::Result<Vec<WebhookDeliveryRecord>> {
+    pub fn list_webhook_deliveries(
+        &self,
+        limit: usize,
+    ) -> anyhow::Result<Vec<WebhookDeliveryRecord>> {
         let lim = limit.clamp(1, 200) as i64;
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn.prepare(
@@ -659,7 +682,11 @@ impl ReleaseHistoryStore {
         }
     }
 
-    pub fn prune_webhook_deliveries(&self, delivered_days: i64, dead_days: i64) -> anyhow::Result<usize> {
+    pub fn prune_webhook_deliveries(
+        &self,
+        delivered_days: i64,
+        dead_days: i64,
+    ) -> anyhow::Result<usize> {
         let now = Utc::now();
         let del_cutoff = (now - Duration::days(delivered_days.max(1))).to_rfc3339();
         let dead_cutoff = (now - Duration::days(dead_days.max(1))).to_rfc3339();
@@ -799,9 +826,7 @@ fn ingest_releases_in_tx(
         });
         let ep_set = EpisodeSet::from_metadata(&meta);
         let ep_max: Option<i64> = ep_set.as_ref().map(|s| s.to as i64);
-        let ep_json: Option<String> = ep_set
-            .as_ref()
-            .and_then(|s| serde_json::to_string(s).ok());
+        let ep_json: Option<String> = ep_set.as_ref().and_then(|s| serde_json::to_string(s).ok());
 
         type ExistingRow = (
             String,
@@ -982,7 +1007,11 @@ fn ingest_releases_in_tx(
                         content_id.as_deref(),
                         next_rev,
                         rel,
-                        if hash_changed { prev_hash.as_deref() } else { None },
+                        if hash_changed {
+                            prev_hash.as_deref()
+                        } else {
+                            None
+                        },
                         ep_label.as_deref(),
                         now,
                     )?;
@@ -1196,7 +1225,10 @@ mod tests {
 
         // 5-8 -> 1-8 (максимум 8 не изменился, но добавились ранние серии 1-4!)
         let r1 = sample_rel("Anime Show S01E05-08 (2026) 1080p", None);
-        assert_eq!(store.ingest_releases(&[r1]).unwrap()[0].event_type, "release.created");
+        assert_eq!(
+            store.ingest_releases(&[r1]).unwrap()[0].event_type,
+            "release.created"
+        );
 
         let r2 = sample_rel("Anime Show S01E01-08 (2026) 1080p", None);
         assert_eq!(

@@ -58,7 +58,8 @@ impl AppConfig {
         let data_dir =
             PathBuf::from(env_non_empty("TWS_DATA_DIR").unwrap_or_else(|| "./data".to_string()));
         let log_level = env_non_empty("TWS_LOG_LEVEL").unwrap_or_else(|| "info".to_string());
-        let public_url = env_non_empty("TWS_PUBLIC_URL").map(|v| v.trim_end_matches('/').to_string());
+        let public_url =
+            env_non_empty("TWS_PUBLIC_URL").map(|v| v.trim_end_matches('/').to_string());
         let admin_user = env_non_empty("TWS_ADMIN_USER").unwrap_or_else(|| "admin".to_string());
         let admin_password =
             env_non_empty("TWS_ADMIN_PASSWORD").unwrap_or_else(|| "admin".to_string());
@@ -179,19 +180,27 @@ impl AppConfig {
 
     /// Проверяет безопасность конфигурации перед запуском в production-режиме.
     pub fn validate_startup(&self) -> anyhow::Result<()> {
+        if let Some(raw) = &self.public_url {
+            let url = url::Url::parse(raw)?;
+            anyhow::ensure!(
+                matches!(url.scheme(), "http" | "https")
+                    && url.host_str().is_some()
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.query().is_none()
+                    && url.fragment().is_none(),
+                "Недопустимый TWS_PUBLIC_URL"
+            );
+        }
         if !self.production_mode || self.allow_insecure_defaults {
             return Ok(());
         }
         let mut issues = Vec::new();
         if self.admin_password_is_weak() {
-            issues.push(
-                "TWS_ADMIN_PASSWORD is weak or default (set a strong password >= 8 chars)",
-            );
+            issues.push("TWS_ADMIN_PASSWORD is weak or default (set a strong password >= 8 chars)");
         }
         if self.master_key_is_default {
-            issues.push(
-                "TWS_MASTER_KEY is default or too short (set a unique secret >= 16 chars)",
-            );
+            issues.push("TWS_MASTER_KEY is default or too short (set a unique secret >= 16 chars)");
         }
         if !issues.is_empty() {
             anyhow::bail!(

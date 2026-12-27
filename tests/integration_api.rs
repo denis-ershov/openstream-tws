@@ -5,11 +5,11 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use http_body_util::BodyExt;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::sync::RwLock;
 use tower::ServiceExt;
 
-use openstream_tws::api::{build_router, AppState};
+use openstream_tws::api::{AppState, build_router};
 use openstream_tws::autotest::TrackerAutoTester;
 use openstream_tws::config::AppConfig;
 use openstream_tws::engine::SearchEngine;
@@ -23,6 +23,11 @@ use openstream_tws::webhooks::WebhookDispatcher;
 const TEST_API_KEY: &str = "tws_integration_test_key_v100";
 
 fn build_test_app() -> (axum::Router, PathBuf) {
+    let (state, dir) = build_state();
+    (build_router(state), dir)
+}
+
+fn build_state() -> (AppState, PathBuf) {
     let dir = std::env::temp_dir().join(format!("tws_int_{}", uuid::Uuid::new_v4()));
     let config = Arc::new(AppConfig {
         host: "127.0.0.1".to_string(),
@@ -101,7 +106,7 @@ fn build_test_app() -> (axum::Router, PathBuf) {
         admin_sessions: Arc::new(RwLock::new(HashMap::new())),
         login_limiter: Arc::new(LoginRateLimiter::new()),
     };
-    (build_router(state), dir)
+    (state, dir)
 }
 
 async fn body_json(resp: axum::response::Response) -> Value {
@@ -116,12 +121,17 @@ async fn integration_public_native_prowlarr_torznab_metrics_and_mcp() {
     // 1. /ping & /healthz & /api/tws/v1/openapi.json
     let resp = app
         .clone()
-        .oneshot(Request::builder().uri("/healthz").body(Body::empty()).unwrap())
+        .oneshot(
+            Request::builder()
+                .uri("/healthz")
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let hz = body_json(resp).await;
-    assert_eq!(hz["version"], "1.1.2");
+    assert_eq!(hz["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(hz["trackersTotal"], 8);
 
     let resp = app
@@ -218,11 +228,13 @@ async fn integration_public_native_prowlarr_torznab_metrics_and_mcp() {
         .await
         .unwrap();
     assert_eq!(met.status(), StatusCode::OK);
-    let met_text = String::from_utf8(
-        met.into_body().collect().await.unwrap().to_bytes().to_vec(),
-    )
-    .unwrap();
-    assert!(met_text.contains("tws_info{version=\"1.1.2\"} 1"));
+    let met_text =
+        String::from_utf8(met.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(met_text.contains(concat!(
+        "tws_info{version=\"",
+        env!("CARGO_PKG_VERSION"),
+        "\"} 1"
+    )));
     assert!(met_text.contains("tws_feed_enabled"));
     assert!(met_text.contains("tws_autotest_enabled"));
     assert!(met_text.contains("tws_autotest_runs_total"));
@@ -249,13 +261,17 @@ async fn integration_public_native_prowlarr_torznab_metrics_and_mcp() {
             .header("x-api-key", TEST_API_KEY)
             .header("content-type", "application/json")
             .body(Body::from(
-                json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }).to_string(),
+                json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params })
+                    .to_string(),
             ))
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK, "MCP method {method} failed");
         let v = body_json(resp).await;
-        assert!(v.get("error").is_none(), "MCP method {method} returned error: {v}");
+        assert!(
+            v.get("error").is_none(),
+            "MCP method {method} returned error: {v}"
+        );
     }
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -274,7 +290,8 @@ async fn integration_admin_csrf_webhooks_ssrf_and_yaml_hot_reload() {
                 .uri("/api/admin/login")
                 .header("content-type", "application/json")
                 .body(Body::from(
-                    json!({ "username": "admin", "password": "IntegrationPassword2026!" }).to_string(),
+                    json!({ "username": "admin", "password": "IntegrationPassword2026!" })
+                        .to_string(),
                 ))
                 .unwrap(),
         )
@@ -293,6 +310,24 @@ async fn integration_admin_csrf_webhooks_ssrf_and_yaml_hot_reload() {
         .to_string();
     let login_body = body_json(login_resp).await;
     let csrf = login_body["csrfToken"].as_str().unwrap().to_string();
+
+    for scopes in [json!([]), json!(["unknown"]), json!(["search", "unknown"])] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::post("/api/admin/api-keys")
+                    .header("cookie", &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"name":"test","scopes":scopes}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
 
     // Missing CSRF -> 403 Forbidden
     let no_csrf = app
@@ -553,4 +588,264 @@ selectors:
     assert_eq!(del_ad.status(), StatusCode::OK);
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn api_permissions_and_origin_are_consistent() {
+    let (mut state, dir) = build_state();
+    Arc::make_mut(&mut state.config).public_url = None;
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert("x-forwarded-host", "untrusted.invalid".parse().unwrap());
+    assert_eq!(state.resolve_base_url(&headers), "http://localhost:9117");
+    let (_, read) = state
+        .store
+        .create_api_key("read".into(), Some(vec!["read_trackers".into()]))
+        .await
+        .unwrap();
+    let (_, search) = state
+        .store
+        .create_api_key("search".into(), Some(vec!["search".into()]))
+        .await
+        .unwrap();
+    let app = build_router(state);
+    for uri in [
+        "/torznab/all/api?t=search",
+        "/torznab/4/api?t=tvsearch",
+        "/api/tws/v1/search",
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(uri)
+                    .header("x-api-key", &read)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+    for (key, expected) in [(&search, StatusCode::UNAUTHORIZED), (&read, StatusCode::OK)] {
+        let body = json!({"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"tws://trackers"}});
+        let response = app
+            .clone()
+            .oneshot(
+                Request::post("/mcp")
+                    .header("x-api-key", key)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+    }
+    drop(app);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn grants_are_scoped_and_deleted_keys_stay_deleted() {
+    let dir = std::env::temp_dir().join(format!("tws_grants_{}", uuid::Uuid::new_v4()));
+    let open = || {
+        StateStore::load_or_init(&dir, "test-only", Some(TEST_API_KEY.into()), 5, vec![]).unwrap()
+    };
+    let store = open();
+    for scopes in [
+        vec![],
+        vec!["unknown".into()],
+        vec!["search".into(), "invalid".into()],
+    ] {
+        assert!(
+            store
+                .create_api_key("invalid".into(), Some(scopes))
+                .await
+                .is_err()
+        );
+    }
+    let id = store.list_api_keys_public().await.remove(0).id;
+    let target = "https://example.org/item";
+    let grant = store.download_grant(TEST_API_KEY, 1, target).await.unwrap();
+    assert!(store.allows_grant(&grant, 1, target).await);
+    assert!(!store.allows_grant(&grant, 2, target).await);
+    assert!(!store.allows_grant(&grant, 1, "other").await);
+    assert!(!store.allows_grant(&grant[1..], 1, target).await);
+    let tmp = dir.join("state.json.tmp");
+    std::fs::create_dir(&tmp).unwrap();
+    assert!(store.delete_api_key(&id).await.is_err());
+    assert_eq!(store.list_api_keys_public().await.len(), 1);
+    assert!(store.verify_api_key_with_scope(TEST_API_KEY, None).await);
+    std::fs::remove_dir(tmp).unwrap();
+    assert!(store.delete_api_key(&id).await.unwrap());
+    assert!(!store.allows_grant(&grant, 1, target).await);
+    drop(store);
+    assert!(open().list_api_keys_public().await.is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn protected_settings_survive_restart_and_reject_stale_sessions() {
+    let dir = std::env::temp_dir().join(format!("tws_settings_{}", uuid::Uuid::new_v4()));
+    let open = || StateStore::load_or_init(&dir, "test-only", None, 5, vec![]).unwrap();
+    let store = open();
+    let proxy = "https://local:fixture@example.org";
+    let snapshot = store
+        .update_tracker(4, |t, secret| {
+            t.proxy_url = Some(proxy.into());
+            t.cookie_enc = Some(secret.encrypt("manual")?);
+            Ok(())
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(snapshot.permitted_mirrors().len(), 1);
+    assert!(
+        store
+            .save_session(&snapshot, "new", None, false)
+            .await
+            .is_err()
+    );
+    store
+        .save_session(&snapshot, "new", None, true)
+        .await
+        .unwrap();
+    assert!(
+        store
+            .save_session(&snapshot, "stale", None, true)
+            .await
+            .is_err()
+    );
+    assert!(store.webhook_secret(&Some("damaged".into())).is_err());
+    assert!(store.webhook_secret(&None).unwrap().is_none());
+    drop(store);
+    assert!(
+        !std::fs::read_to_string(dir.join("state.json"))
+            .unwrap()
+            .contains(proxy)
+    );
+    let store = open();
+    let tracker = store.get_tracker_by_id(4).await.unwrap();
+    assert_eq!(tracker.proxy_url.as_deref(), Some(proxy));
+    assert!(tracker.cookie_enc.is_none());
+    assert_eq!(
+        store.decrypt_opt(&tracker.session_cookie_enc).as_deref(),
+        Some("new")
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn scoped_download_requires_a_header_and_does_not_authorize_other_endpoints() {
+    let (state, dir) = build_state();
+    let target = "magnet:?xt=urn:btih:0123456789012345678901234567890123456789";
+    let grant = state
+        .store
+        .download_grant(TEST_API_KEY, 1, target)
+        .await
+        .unwrap();
+    let app = build_router(state);
+    let path = format!("/1/download?guid={}", urlencoding::encode(target));
+    for (uri, header, expected) in [
+        (
+            format!("{path}&grant={}", urlencoding::encode(&grant)),
+            false,
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            "/api/tws/v1/trackers".to_owned(),
+            true,
+            StatusCode::UNAUTHORIZED,
+        ),
+        (path, true, StatusCode::FOUND),
+    ] {
+        let mut req = Request::builder().uri(uri);
+        if header {
+            req = req.header("x-tws-download-grant", &grant);
+        }
+        let resp = app
+            .clone()
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), expected);
+    }
+    drop(app);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn tracker_setup_imports_once_and_preserves_admin_changes() {
+    let dir = std::env::temp_dir().join(format!("tws_setup_{}", uuid::Uuid::new_v4()));
+    let open = || StateStore::load_or_init(&dir, "test-only", None, 5, vec![]).unwrap();
+    let store = open();
+    let path = dir.join("accounts.json");
+    let account = json!({"username":"test","password":"fixture-password"});
+    let input = json!({"kinozal":account,"rutracker":account,"riperam":account});
+    std::fs::write(&path, input.to_string()).unwrap();
+    assert_eq!(store.provision_tracker_accounts(&path).await.unwrap(), 3);
+    for id in [4, 5, 7] {
+        let t = store.get_tracker_by_id(id).await.unwrap();
+        assert!(t.enabled && !t.allow_insecure_tls);
+        assert_eq!(
+            store.decrypt_opt(&t.password_enc).as_deref(),
+            Some("fixture-password")
+        );
+    }
+    assert!(
+        !std::fs::read_to_string(dir.join("state.json"))
+            .unwrap()
+            .contains("fixture-password")
+    );
+    store
+        .update_tracker(4, |t, _| {
+            t.enabled = false;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    store
+        .update_tracker(8, |t, _| {
+            assert_eq!(t.mirrors, ["https://torrent.by"]);
+            assert!(!t.allow_insecure_tls);
+            t.allow_insecure_tls = true;
+            t.mirrors.push("http://torrent.by".into());
+            Ok(())
+        })
+        .await
+        .unwrap();
+    drop(store);
+    let store = open();
+    assert_eq!(store.provision_tracker_accounts(&path).await.unwrap(), 0);
+    assert!(!store.get_tracker_by_id(4).await.unwrap().enabled);
+    let public = store.get_tracker_by_id(8).await.unwrap();
+    assert_eq!(public.mirrors, ["https://torrent.by"]);
+    assert!(!public.allow_insecure_tls);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn tracker_import_rejects_nonstandard_destination_without_partial_changes() {
+    let dir = std::env::temp_dir().join(format!("tws_reject_{}", uuid::Uuid::new_v4()));
+    let store = StateStore::load_or_init(&dir, "test-only", None, 5, vec![]).unwrap();
+    store
+        .update_tracker(5, |t, _| {
+            t.mirrors[0] = "https://example.org".into();
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let path = dir.join("accounts.json");
+    let account = json!({"username":"test","password":"fixture-password"});
+    std::fs::write(
+        &path,
+        json!({"kinozal":account,"rutracker":account}).to_string(),
+    )
+    .unwrap();
+    assert!(store.provision_tracker_accounts(&path).await.is_err());
+    assert!(!store.get_tracker_by_id(4).await.unwrap().has_credentials());
+    std::fs::write(&path, r#"{"unknown":"sensitive-fixture"}"#).unwrap();
+    let err = store.provision_tracker_accounts(&path).await.unwrap_err();
+    assert!(!err.to_string().contains("sensitive-fixture"));
+    let _ = std::fs::remove_dir_all(dir);
 }

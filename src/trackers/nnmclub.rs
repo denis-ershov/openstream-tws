@@ -5,8 +5,8 @@ use scraper::{Html, Selector};
 use crate::encoding::TrackerEncoding;
 use crate::models::{SearchRequest, TrackerConfig, TrackerRelease};
 use crate::trackers::{
-    infer_video_categories, parse_size_bytes, parse_u32, resolve_url, transport_post_form_html,
-    BoxFuture, TrackerAdapter, TrackerAuthContext,
+    BoxFuture, TrackerAdapter, TrackerAuthContext, infer_video_categories, parse_size_bytes,
+    parse_u32, resolve_url, transport_post_form_html,
 };
 
 pub struct NnmClubAdapter;
@@ -112,7 +112,11 @@ impl TrackerAdapter for NnmClubAdapter {
     }
 }
 
-pub fn parse_nnmclub_html(html_text: &str, base_url: &str, cfg: &TrackerConfig) -> Vec<TrackerRelease> {
+pub fn parse_nnmclub_html(
+    html_text: &str,
+    base_url: &str,
+    cfg: &TrackerConfig,
+) -> Vec<TrackerRelease> {
     let doc = Html::parse_document(html_text);
     let row_sel =
         Selector::parse("table.forumline.tablesorter > tbody > tr, table.forumline > tbody > tr")
@@ -204,10 +208,16 @@ mod tests {
             </tr>
           </tbody>
         </table>"#;
-        let cfg = default_trackers(12).into_iter().find(|t| t.slug == "nnmclub").unwrap();
+        let cfg = default_trackers(12)
+            .into_iter()
+            .find(|t| t.slug == "nnmclub")
+            .unwrap();
         let items = parse_nnmclub_html(html, "https://nnmclub.to", &cfg);
         assert_eq!(items.len(), 1);
-        assert_eq!(items[0].guid, "https://nnmclub.to/forum/viewtopic.php?t=1700001");
+        assert_eq!(
+            items[0].guid,
+            "https://nnmclub.to/forum/viewtopic.php?t=1700001"
+        );
         assert_eq!(
             items[0].download_target.as_deref(),
             Some("https://nnmclub.to/forum/download.php?id=999111")

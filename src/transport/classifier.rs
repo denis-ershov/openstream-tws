@@ -1,8 +1,8 @@
 use std::fmt;
 
 use chrono::{DateTime, Utc};
-use reqwest::header::{HeaderMap, RETRY_AFTER};
 use reqwest::StatusCode;
+use reqwest::header::{HeaderMap, RETRY_AFTER};
 use serde::{Deserialize, Serialize};
 
 /// Типизированное состояние доступа к трекеру (Adaptive Transport Engine).
@@ -84,14 +84,15 @@ impl TransportError {
 
     pub fn from_reqwest(err: &reqwest::Error) -> Self {
         let msg = if err.is_timeout() {
-            format!("Request timeout: {err}")
+            "Истекло время ожидания"
         } else if err.is_connect() {
-            format!("Connection error: {err}")
+            "Ошибка соединения"
         } else if err.is_redirect() {
-            format!("Blocked or excessive redirect: {err}")
+            "Недопустимое перенаправление"
         } else {
-            err.to_string()
-        };
+            "Ошибка HTTP"
+        }
+        .to_owned();
         Self {
             state: AccessState::NetworkError,
             http_status: err.status().map(|s| s.as_u16()),
@@ -110,22 +111,21 @@ impl TransportError {
         }
         let msg = err.to_string();
         let lower = msg.to_lowercase();
-        let state = if lower.contains("captcha")
-            || lower.contains("капч")
-            || lower.contains("/ban_free/")
-        {
-            AccessState::CaptchaRequired
-        } else if lower.contains("session expired") {
-            AccessState::SessionExpired
-        } else if lower.contains("requires username") || lower.contains("login rejected") {
-            AccessState::AuthenticationRequired
-        } else if lower.contains("429") || lower.contains("rate limit") {
-            AccessState::RateLimited
-        } else if lower.contains("403") {
-            AccessState::AccessDenied
-        } else {
-            AccessState::NetworkError
-        };
+        let state =
+            if lower.contains("captcha") || lower.contains("капч") || lower.contains("/ban_free/")
+            {
+                AccessState::CaptchaRequired
+            } else if lower.contains("session expired") {
+                AccessState::SessionExpired
+            } else if lower.contains("requires username") || lower.contains("login rejected") {
+                AccessState::AuthenticationRequired
+            } else if lower.contains("429") || lower.contains("rate limit") {
+                AccessState::RateLimited
+            } else if lower.contains("403") {
+                AccessState::AccessDenied
+            } else {
+                AccessState::NetworkError
+            };
         Self {
             state,
             http_status: None,
@@ -198,7 +198,14 @@ pub fn classify_http_response(
     if cf_mitigated || has_challenge_markers(&lower_body) {
         return TransportError::new(
             AccessState::ChallengeRequired,
-            format!("{tracker_name} HTTP {code} (anti-bot / JS challenge)"),
+            format!(
+                "{tracker_name} HTTP {code} ({})",
+                if cf_mitigated {
+                    "cf-mitigated: challenge"
+                } else {
+                    "признаки проверки в HTML"
+                }
+            ),
         )
         .with_status(code);
     }

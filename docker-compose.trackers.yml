@@ -1,0 +1,11 @@
+# Подключать только для первичного импорта. Исходный файл хранить вне проекта.
+services:
+  openstream-tws:
+    environment:
+      TWS_TRACKER_ACCOUNTS_FILE: /run/secrets/tws_tracker_accounts
+    secrets:
+      - tws_tracker_accounts
+
+secrets:
+  tws_tracker_accounts:
+    file: ${TWS_ACCOUNTS_HOST_FILE:?Укажите абсолютный путь к файлу учётных записей}

@@ -1,5 +1,24 @@
 # Changelog
 
+## 2026-12-27 · 1.1.3 · Первичная настройка трекеров
+
+- Изменены `src/main.rs`, `src/storage.rs`, `src/transport/client.rs`, `ui/app.js`, `tests/integration_api.rs`, `.env.example`, `README.md`, `docs/ARCHITECTURE.md`, `docs/CHANGELOG.md`. Добавлены `docker-compose.trackers.yml` и `docs/TRACKER_SETUP.md`.
+- Необязательный импорт из файлового секрета заполняет и включает только ещё не настроенные аккаунты Kinozal, RuTracker и RiperAM. Обновлены подсказки для HTTP 403 и CAPTCHA. Контракт HTTP API не изменился.
+- Миграция штатной пары зеркал torrent.by оставляет только HTTPS и включает проверку сертификата. Прямые редиректы с HTTPS на HTTP запрещены. Сайты с неисправным TLS могут стать недоступны.
+- Откат предполагает отключение файлового секрета и восстановление прежней конфигурации из копии. Схема базы не изменяется.
+
+## 2026-12-27 · v1.1.3 · Права доступа, диагностика трекеров и восстановление ленты
+
+- Исправлены проверки прав Torznab и MCP, валидация списка прав, отзыв ключей и публикация изменений только после успешной записи. Секреты прокси шифруются, при повреждении секрета подписанный вебхук не отправляется.
+- Ключи исключены из генерируемых ссылок. Скачивание требует заголовка с ключом или временным разрешением для отдельной цели. Задать TWS_PUBLIC_URL для внешних клиентов. Клиенты, не передающие заголовки при загрузке, могут получить 401. TWS_API_KEY применяется только при первичной инициализации.
+- Для учётных данных используется только первое зеркало. Отделены ручной и управляемый режимы сессии. Исправлена обработка HTTP-ошибок входа, нераспознанных страниц Kinozal, ответов шлюза и пропусков автотеста. Работоспособность конкретного внешнего сайта не гарантируется.
+- Ошибки источников исключают кэширование неполной выдачи. Глобальные фильтры применяются до ограничения выдачи, итог SSE передаётся в done.releases. При разрыве ленты старая контрольная точка остаётся доступной для повторного обхода.
+- Обновлены rusqlite до 0.44 и scraper до 0.29. Удалён неиспользуемый quick-xml. Сериализация YAML переведена на yaml_serde. Проведено форматирование рабочей области Rust.
+- Миграция при запуске шифрует proxy_url в state.json. Схема SQLite не меняется. Перед развёртыванием остановить запись, сохранить каталог данных и отдельно мастер-ключ. Для отката остановить сервис, сохранить новое состояние, вернуть совместимую копию state.json, исходный мастер-ключ и прежний бинарник. Сверить изменения настроек и отзывы ключей после резервной копии до открытия доступа. Новую историю SQLite не заменять старой без сверки.
+- Проверены 74 теста, Clippy с запретом предупреждений, rustfmt, синтаксис JS, Windows release и запуск на loopback с временным состоянием. Cargo Audit не нашёл известных уязвимостей, остаётся уведомление об отсутствии сопровождения chrono.
+- Изменены `.env.example`, `Cargo.toml`, `Cargo.lock`, `README.md`, `ui/app.js`, `src/{autotest,config,engine,feed,models,security,storage,webhooks}.rs`, `src/api/{admin,mcp,mod,openapi,prowlarr,torznab,tws}.rs`, `src/trackers/{declarative,kinozal,mod,riperam,rutracker,selezen}.rs`, `src/transport/{classifier,client,diagnose,gateway}.rs`, `tests/{integration_api,reliability_suite}.rs`, `docs/{ARCHITECTURE,API_ARCHITECTURE,CHANGELOG}.md`. Добавлен `docs/AUDIT_2026-12-27.md`.
+- Только форматирование в `crates/openstream-release-parser/src/lib.rs`, `src/{crypto,history,main}.rs`, `src/api/{metrics,ui}.rs`, `src/trackers/{bigfangroup,nnmclub,rutor,torrentby}.rs` и `src/transport/mod.rs`.
+
 ## 2026-12-27 · v1.1.2 · Настраиваемый автотест трекеров (`TrackerAutoTester`)
 
 - Изменённые и добавленные файлы: `Cargo.toml`, `Cargo.lock`, `src/autotest.rs`, `src/lib.rs`, `src/models.rs`, `src/config.rs`, `src/storage.rs`, `src/main.rs`, `src/api/mod.rs`, `src/api/admin.rs`, `src/api/metrics.rs`, `ui/index.html`, `ui/app.css`, `ui/app.js`, `.env.example`, `docker-compose.yml`, `tests/integration_api.rs`, `README.md`, `docs/ARCHITECTURE.md`, `docs/API_ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/CHANGELOG.md`.

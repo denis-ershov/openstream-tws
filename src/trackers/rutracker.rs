@@ -1,14 +1,14 @@
-use reqwest::header::CONTENT_TYPE;
 use reqwest::Client;
+use reqwest::header::CONTENT_TYPE;
 use scraper::{Html, Selector};
 
-use crate::encoding::{decode_html, encode_form_body, TrackerEncoding};
+use crate::encoding::{TrackerEncoding, encode_form_body};
 use crate::models::{SearchRequest, TrackerConfig, TrackerRelease};
 use crate::trackers::{
-    extract_set_cookies, infer_video_categories, parse_size_bytes, parse_u32, resolve_url,
-    transport_post_form_html, BoxFuture, TrackerAdapter, TrackerAuthContext,
+    BoxFuture, TrackerAdapter, TrackerAuthContext, infer_video_categories, parse_size_bytes,
+    parse_u32, resolve_url, transport_post_form_html,
 };
-use crate::transport::{read_body_limited, AccessState, TransportError, MAX_HTML_BYTES};
+use crate::transport::{AccessState, TransportError};
 
 pub struct RuTrackerAdapter;
 
@@ -24,7 +24,8 @@ impl TrackerAdapter for RuTrackerAdapter {
         auth: &'a TrackerAuthContext,
     ) -> BoxFuture<'a, anyhow::Result<Option<String>>> {
         Box::pin(async move {
-            let (Some(user), Some(pass)) = (auth.username.as_deref(), auth.password.as_deref()) else {
+            let (Some(user), Some(pass)) = (auth.username.as_deref(), auth.password.as_deref())
+            else {
                 return Err(TransportError::new(
                     AccessState::AuthenticationRequired,
                     "RuTracker requires username/password or bb_session cookie",
@@ -47,9 +48,9 @@ impl TrackerAdapter for RuTrackerAdapter {
                 .send()
                 .await
                 .map_err(|e| TransportError::from_reqwest(&e))?;
-            let cookie = extract_set_cookies(resp.headers());
-            let bytes = read_body_limited(resp, MAX_HTML_BYTES).await?;
-            let html = decode_html(&bytes, TrackerEncoding::Windows1251);
+            let (cookie, html) =
+                super::checked_login_response(resp, self.slug(), TrackerEncoding::Windows1251)
+                    .await?;
             if html.contains("cap_sid")
                 && cookie
                     .as_deref()
@@ -225,10 +226,16 @@ mod tests {
             </tr>
           </tbody>
         </table>"#;
-        let cfg = default_trackers(12).into_iter().find(|t| t.slug == "rutracker").unwrap();
+        let cfg = default_trackers(12)
+            .into_iter()
+            .find(|t| t.slug == "rutracker")
+            .unwrap();
         let items = parse_rutracker_html(html, "https://rutracker.org", &cfg);
         assert_eq!(items.len(), 1);
-        assert_eq!(items[0].guid, "https://rutracker.org/forum/viewtopic.php?t=6543210");
+        assert_eq!(
+            items[0].guid,
+            "https://rutracker.org/forum/viewtopic.php?t=6543210"
+        );
         assert_eq!(
             items[0].download_target.as_deref(),
             Some("https://rutracker.org/forum/dl.php?t=6543210")

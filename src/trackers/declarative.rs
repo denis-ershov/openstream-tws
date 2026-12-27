@@ -5,12 +5,12 @@ use reqwest::Client;
 use scraper::{Html, Selector};
 use serde::{Deserialize, Serialize};
 
-use crate::encoding::{encode_query_component, TrackerEncoding};
+use crate::encoding::{TrackerEncoding, encode_query_component};
 use crate::models::{SearchRequest, TrackerCapabilities, TrackerConfig, TrackerRelease};
 use crate::security::validate_mirror_url;
 use crate::trackers::{
-    extract_info_hash, infer_video_categories, parse_size_bytes, parse_u32, resolve_url,
-    transport_get_html, transport_post_form_html, BoxFuture, TrackerAdapter, TrackerAuthContext,
+    BoxFuture, TrackerAdapter, TrackerAuthContext, extract_info_hash, infer_video_categories,
+    parse_size_bytes, parse_u32, resolve_url, transport_get_html, transport_post_form_html,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -148,7 +148,7 @@ pub fn save_declarative_yaml(
     data_dir: &Path,
     yaml_content: &str,
 ) -> anyhow::Result<(DeclarativeTrackerSpec, TrackerConfig)> {
-    let spec: DeclarativeTrackerSpec = serde_yml::from_str(yaml_content)
+    let spec: DeclarativeTrackerSpec = yaml_serde::from_str(yaml_content)
         .map_err(|e| anyhow::anyhow!("Invalid YAML syntax: {e}"))?;
     let slug_clean = spec.slug.trim().to_ascii_lowercase();
     if slug_clean.is_empty()
@@ -159,7 +159,9 @@ pub fn save_declarative_yaml(
         anyhow::bail!("Invalid tracker slug '{slug_clean}' (allowed: a-z, 0-9, _, -)");
     }
     if spec.id < 100 {
-        anyhow::bail!("Custom declarative tracker id must be >= 100 (1..99 reserved for built-ins)");
+        anyhow::bail!(
+            "Custom declarative tracker id must be >= 100 (1..99 reserved for built-ins)"
+        );
     }
     let cfg = spec.to_tracker_config()?;
     let dir = data_dir.join("trackers");
@@ -317,8 +319,9 @@ pub fn load_declarative_specs(data_dir: &Path) -> HashMap<String, DeclarativeTra
         }
         match std::fs::read_to_string(&path)
             .map_err(anyhow::Error::from)
-            .and_then(|raw| serde_yml::from_str::<DeclarativeTrackerSpec>(&raw).map_err(anyhow::Error::from))
-        {
+            .and_then(|raw| {
+                yaml_serde::from_str::<DeclarativeTrackerSpec>(&raw).map_err(anyhow::Error::from)
+            }) {
             Ok(spec) => {
                 if let Err(err) = spec.to_tracker_config() {
                     tracing::warn!(path = %path.display(), error = %err, "Skipped invalid declarative tracker YAML");
@@ -370,6 +373,10 @@ impl TrackerAdapter for DeclarativeAdapter {
                 .replace("{query}", &q_enc)
                 .replace("{imdb}", &imdb_enc);
             let url = resolve_url(base, &path);
+            anyhow::ensure!(
+                url::Url::parse(&url)?.origin() == url::Url::parse(base)?.origin(),
+                "Адрес запроса за пределами зеркала"
+            );
 
             let html_text = if self.spec.method.eq_ignore_ascii_case("POST") {
                 let mut pairs: Vec<(String, String)> =
@@ -380,14 +387,21 @@ impl TrackerAdapter for DeclarativeAdapter {
                         .replace("{imdb}", req.imdb_id.as_deref().unwrap_or(""));
                     pairs.push((k.clone(), rendered));
                 }
-                let refs: Vec<(&str, &str)> =
-                    pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+                let refs: Vec<(&str, &str)> = pairs
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), v.as_str()))
+                    .collect();
                 transport_post_form_html(client, &url, &refs, cfg, auth, enc).await?
             } else {
                 transport_get_html(client, &url, cfg, auth, enc).await?
             };
 
-            Ok(parse_declarative_html(&html_text, base, cfg, &self.spec.selectors))
+            Ok(parse_declarative_html(
+                &html_text,
+                base,
+                cfg,
+                &self.spec.selectors,
+            ))
         })
     }
 
@@ -420,6 +434,10 @@ impl TrackerAdapter for DeclarativeAdapter {
                 let enc = self.spec.tracker_encoding();
                 let rendered = latest_path.replace("{page}", &page.to_string());
                 let url = resolve_url(base, &rendered);
+                anyhow::ensure!(
+                    url::Url::parse(&url)?.origin() == url::Url::parse(base)?.origin(),
+                    "Адрес запроса за пределами зеркала"
+                );
                 let html_text = transport_get_html(client, &url, cfg, auth, enc).await?;
                 let mut items = parse_declarative_html(&html_text, base, cfg, &self.spec.selectors);
                 if limit > 0 && items.len() > limit {
@@ -462,12 +480,30 @@ pub fn parse_declarative_html(
     let Ok(title_sel) = Selector::parse(&selectors.title) else {
         return Vec::new();
     };
-    let link_sel = selectors.link.as_deref().and_then(|s| Selector::parse(s).ok());
-    let dl_sel = selectors.download.as_deref().and_then(|s| Selector::parse(s).ok());
-    let magnet_sel = selectors.magnet.as_deref().and_then(|s| Selector::parse(s).ok());
-    let size_sel = selectors.size.as_deref().and_then(|s| Selector::parse(s).ok());
-    let seed_sel = selectors.seeders.as_deref().and_then(|s| Selector::parse(s).ok());
-    let leech_sel = selectors.leechers.as_deref().and_then(|s| Selector::parse(s).ok());
+    let link_sel = selectors
+        .link
+        .as_deref()
+        .and_then(|s| Selector::parse(s).ok());
+    let dl_sel = selectors
+        .download
+        .as_deref()
+        .and_then(|s| Selector::parse(s).ok());
+    let magnet_sel = selectors
+        .magnet
+        .as_deref()
+        .and_then(|s| Selector::parse(s).ok());
+    let size_sel = selectors
+        .size
+        .as_deref()
+        .and_then(|s| Selector::parse(s).ok());
+    let seed_sel = selectors
+        .seeders
+        .as_deref()
+        .and_then(|s| Selector::parse(s).ok());
+    let leech_sel = selectors
+        .leechers
+        .as_deref()
+        .and_then(|s| Selector::parse(s).ok());
 
     let mut out = Vec::new();
     for row in doc.select(&row_sel) {
@@ -561,7 +597,7 @@ selectors:
   seeders: "td.sd"
   leechers: "td.lc"
 "#;
-        let spec: DeclarativeTrackerSpec = serde_yml::from_str(yaml).unwrap();
+        let spec: DeclarativeTrackerSpec = yaml_serde::from_str(yaml).unwrap();
         let cfg = spec.to_tracker_config().unwrap();
         let html = r#"
         <table class="list">

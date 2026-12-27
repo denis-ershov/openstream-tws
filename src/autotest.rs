@@ -21,6 +21,7 @@ pub struct AutoTestTrackerResult {
     pub slug: String,
     pub name: String,
     pub ok: bool,
+    pub skipped: bool,
     pub access_state: AccessState,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub http_status: Option<u16>,
@@ -137,7 +138,10 @@ impl TrackerAutoTester {
             loop {
                 let (enabled, interval_secs) = {
                     let guard = bg.state.read().await;
-                    (guard.config.enabled, guard.config.interval_mins.clamp(5, 1440) * 60)
+                    (
+                        guard.config.enabled,
+                        guard.config.interval_mins.clamp(5, 1440) * 60,
+                    )
                 };
 
                 if !enabled {
@@ -262,6 +266,7 @@ impl TrackerAutoTester {
 
             // Опциональный авто-перелогин при SessionExpired
             if !item.ok
+                && tracker.cookie_enc.is_none()
                 && cfg.auto_relogin_on_expired
                 && item.access_state == AccessState::SessionExpired
                 && tracker.username.is_some()
@@ -271,6 +276,18 @@ impl TrackerAutoTester {
                 item = self.check_single_tracker(&tracker, &cfg, true).await;
             }
 
+            if item.skipped {
+                item.consecutive_failures = self
+                    .state
+                    .read()
+                    .await
+                    .consecutive_failures
+                    .get(&tracker.id)
+                    .copied()
+                    .unwrap_or_default();
+                results.push(item);
+                continue;
+            }
             let consec = {
                 let mut guard = self.state.write().await;
                 let entry = guard.consecutive_failures.entry(tracker.id).or_insert(0);
@@ -346,9 +363,8 @@ impl TrackerAutoTester {
             }
             guard.history.push_front(summary);
             if guard.config.enabled {
-                guard.next_run_at = Some(
-                    Utc::now() + chrono::Duration::minutes(guard.config.interval_mins as i64),
-                );
+                guard.next_run_at =
+                    Some(Utc::now() + chrono::Duration::minutes(guard.config.interval_mins as i64));
             }
         }
 
@@ -378,24 +394,37 @@ impl TrackerAutoTester {
             match self.engine.diagnose_tracker(tracker.id).await {
                 Ok(report) => {
                     let best_mirror = report.mirrors.iter().find(|m| {
-                        let direct_ok = m.access_state == AccessState::Available
-                            && m.search_access_state.unwrap_or(AccessState::Available)
-                                == AccessState::Available;
+                        let direct_ok = m.search_access_state.unwrap_or(m.access_state)
+                            == AccessState::Available;
                         let gw_ok = m.gateway_access_state == Some(AccessState::Available);
                         direct_ok || gw_ok
                     });
 
                     if let Some(m) = best_mirror {
-                        let via_gw = m.gateway_access_state == Some(AccessState::Available)
-                            && m.access_state != AccessState::Available;
+                        let via_gw = m.search_access_state.unwrap_or(m.access_state)
+                            != AccessState::Available;
                         AutoTestTrackerResult {
+                            skipped: false,
                             tracker_id: tracker.id,
                             slug: tracker.slug.clone(),
                             name: tracker.name.clone(),
                             ok: true,
                             access_state: AccessState::Available,
-                            http_status: if via_gw { m.gateway_http_status } else { m.http_status },
-                            latency_ms: m.latency_ms,
+                            http_status: if via_gw {
+                                m.gateway_http_status
+                            } else {
+                                if m.search_access_state.is_some() {
+                                    m.search_http_status
+                                } else {
+                                    m.http_status
+                                }
+                            },
+                            latency_ms: if via_gw {
+                                m.gateway_latency_ms
+                            } else {
+                                m.search_latency_ms
+                            }
+                            .unwrap_or(m.latency_ms),
                             sample_count: 0,
                             via_gateway: via_gw,
                             mirror: Some(m.mirror.clone()),
@@ -407,13 +436,7 @@ impl TrackerAutoTester {
                     } else {
                         let first = report.mirrors.first();
                         let state = first
-                            .map(|m| {
-                                if m.access_state == AccessState::Available {
-                                    m.search_access_state.unwrap_or(m.access_state)
-                                } else {
-                                    m.access_state
-                                }
-                            })
+                            .map(|m| m.search_access_state.unwrap_or(m.access_state))
                             .unwrap_or(AccessState::NetworkError);
                         let err = first
                             .and_then(|m| {
@@ -424,14 +447,21 @@ impl TrackerAutoTester {
                             })
                             .or_else(|| Some("No accessible mirrors".to_string()));
                         AutoTestTrackerResult {
+                            skipped: false,
                             tracker_id: tracker.id,
                             slug: tracker.slug.clone(),
                             name: tracker.name.clone(),
                             ok: false,
                             access_state: state,
-                            http_status: first.and_then(|m| m.search_http_status.or(m.http_status)),
+                            http_status: first.and_then(|m| {
+                                if m.search_access_state.is_some() {
+                                    m.search_http_status
+                                } else {
+                                    m.http_status
+                                }
+                            }),
                             latency_ms: first
-                                .map(|m| m.latency_ms)
+                                .map(|m| m.search_latency_ms.unwrap_or(m.latency_ms))
                                 .unwrap_or_else(|| started.elapsed().as_millis() as u64),
                             sample_count: 0,
                             via_gateway: false,
@@ -444,6 +474,7 @@ impl TrackerAutoTester {
                     }
                 }
                 Err(err) => AutoTestTrackerResult {
+                    skipped: false,
                     tracker_id: tracker.id,
                     slug: tracker.slug.clone(),
                     name: tracker.name.clone(),
@@ -478,6 +509,7 @@ impl TrackerAutoTester {
             let diag = outcome.diagnostics.into_iter().next();
             match diag {
                 Some(d) => AutoTestTrackerResult {
+                    skipped: d.skipped,
                     tracker_id: d.indexer_id,
                     slug: d.slug,
                     name: d.name,
@@ -494,6 +526,7 @@ impl TrackerAutoTester {
                     checked_at: Utc::now(),
                 },
                 None => AutoTestTrackerResult {
+                    skipped: false,
                     tracker_id: tracker.id,
                     slug: tracker.slug.clone(),
                     name: tracker.name.clone(),
@@ -585,7 +618,8 @@ mod tests {
             auto_disable_after_failures: 2,
             tracker_ids: vec![1],
         };
-        let tester = TrackerAutoTester::spawn(Arc::clone(&engine), Arc::clone(&store), init_cfg.clone());
+        let tester =
+            TrackerAutoTester::spawn(Arc::clone(&engine), Arc::clone(&store), init_cfg.clone());
         let saved_st = tester.update_config(init_cfg).await.unwrap();
         assert_eq!(saved_st.config.auto_disable_after_failures, 2);
 

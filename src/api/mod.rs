@@ -29,7 +29,7 @@ use crate::crypto::{constant_time_eq, generate_token};
 use crate::engine::SearchEngine;
 use crate::feed::TrackerFeedEngine;
 use crate::history::ReleaseHistoryStore;
-use crate::security::{security_headers_middleware, LoginRateLimiter};
+use crate::security::{LoginRateLimiter, security_headers_middleware};
 use crate::storage::StateStore;
 use crate::webhooks::WebhookDispatcher;
 
@@ -116,7 +116,10 @@ impl AppState {
     }
 
     pub async fn revoke_admin_session(&self, headers: &HeaderMap) {
-        let Some(cookie_hdr) = headers.get(axum::http::header::COOKIE).and_then(|v| v.to_str().ok()) else {
+        let Some(cookie_hdr) = headers
+            .get(axum::http::header::COOKIE)
+            .and_then(|v| v.to_str().ok())
+        else {
             return;
         };
         if let Some(token) = cookie_hdr
@@ -136,7 +139,8 @@ impl AppState {
     }
 
     pub async fn verify_api_auth(&self, headers: &HeaderMap, query_apikey: Option<&str>) -> bool {
-        self.verify_api_auth_scoped(headers, query_apikey, None).await
+        self.verify_api_auth_scoped(headers, query_apikey, None)
+            .await
     }
 
     pub async fn verify_api_auth_scoped(
@@ -145,57 +149,56 @@ impl AppState {
         query_apikey: Option<&str>,
         required_scope: Option<&str>,
     ) -> bool {
-        if let Some(hdr) = headers.get("x-api-key").and_then(|v| v.to_str().ok())
-            && self
-                .store
-                .verify_api_key_with_scope(hdr.trim(), required_scope)
-                .await
-            {
-                return true;
-            }
-        if let Some(q) = query_apikey.map(str::trim).filter(|s| !s.is_empty())
-            && self.store.verify_api_key_with_scope(q, required_scope).await {
-                return true;
-            }
-        false
+        let Some(key) = Self::api_candidate(headers, query_apikey) else {
+            return false;
+        };
+        self.store
+            .verify_api_key_with_scope(key, required_scope)
+            .await
     }
 
-    pub fn is_https_request(&self, headers: &HeaderMap) -> bool {
-        if self.config.cookie_secure {
-            return true;
-        }
-        if self
-            .config
-            .public_url
-            .as_deref()
-            .map(|u| u.starts_with("https://"))
-            .unwrap_or(false)
-        {
-            return true;
-        }
+    fn api_candidate<'a>(headers: &'a HeaderMap, query: Option<&'a str>) -> Option<&'a str> {
         headers
-            .get("x-forwarded-proto")
-            .and_then(|v| v.to_str().ok())
-            .map(|p| p.eq_ignore_ascii_case("https"))
-            .unwrap_or(false)
+            .get("x-api-key")
+            .map(|v| v.to_str().unwrap_or_default())
+            .or(query)
+            .map(str::trim)
     }
 
-    pub fn resolve_base_url(&self, headers: &HeaderMap) -> String {
-        if let Some(ref pub_url) = self.config.public_url {
-            return pub_url.clone();
+    async fn compatibility_link(
+        &self,
+        headers: &HeaderMap,
+        query: Option<&str>,
+        tracker: u32,
+        target: &str,
+    ) -> (String, Option<String>) {
+        if target.starts_with("magnet:") {
+            return (target.to_owned(), None);
         }
-        let proto = headers
-            .get("x-forwarded-proto")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("http");
-        if let Some(host) = headers
-            .get("x-forwarded-host")
-            .or_else(|| headers.get(axum::http::header::HOST))
-            .and_then(|v| v.to_str().ok())
-        {
-            return format!("{proto}://{host}");
-        }
-        format!("http://localhost:{}", self.config.port)
+        let candidate = Self::api_candidate(headers, query).unwrap_or_default();
+        let link = format!(
+            "{}/{tracker}/download?guid={}",
+            self.resolve_base_url(headers),
+            urlencoding::encode(target)
+        );
+        let grant = self.store.download_grant(candidate, tracker, target).await;
+        (link, grant)
+    }
+
+    pub fn is_https_request(&self, _headers: &HeaderMap) -> bool {
+        self.config.cookie_secure
+            || self
+                .config
+                .public_url
+                .as_deref()
+                .is_some_and(|u| u.starts_with("https://"))
+    }
+
+    pub fn resolve_base_url(&self, _headers: &HeaderMap) -> String {
+        self.config
+            .public_url
+            .clone()
+            .unwrap_or_else(|| format!("http://localhost:{}", self.config.port))
     }
 }
 
@@ -217,6 +220,7 @@ pub fn build_router(state: AppState) -> Router {
                 axum::http::header::CONTENT_TYPE,
                 axum::http::header::HeaderName::from_static("x-api-key"),
                 axum::http::header::HeaderName::from_static("x-csrf-token"),
+                axum::http::header::HeaderName::from_static("x-tws-download-grant"),
             ])
     };
 
@@ -314,7 +318,7 @@ pub fn build_router(state: AppState) -> Router {
         .layer(RequestBodyLimitLayer::new(1024 * 1024))
         .layer(CompressionLayer::new())
         .layer(cors_layer)
-        .layer(TraceLayer::new_for_http())
+        .layer(TraceLayer::new_for_http().make_span_with(|req: &axum::http::Request<axum::body::Body>| tracing::info_span!("http",method=%req.method(),path=req.uri().path())))
         .with_state(state)
 }
 

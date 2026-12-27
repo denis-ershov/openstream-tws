@@ -13,13 +13,22 @@
 | Ответ из кэша (123 релиза + парсинг + dedupe) | **`p50 = 2.6 мс`**, **`p95 = 6.7 мс`** |
 | Обязательные внешние сервисы | **`0`** |
 
-## Возможности (`v1.1.2`)
+[Настройка Kinozal, RuTracker, RiperAM и torrent.by](docs/TRACKER_SETUP.md)
+
+## Перед обновлением до 1.1.3
+
+1. Остановите запись и сохраните резервную копию каталога данных и действующего мастер-ключа отдельно друг от друга. При первом запуске URL прокси в `state.json` шифруются. Откат требует прежнего файла состояния.
+2. Для внешних клиентов задайте `TWS_PUBLIC_URL` с адресом сервиса. При отсутствии настройки ссылки ведут на localhost. Переменная `TWS_API_KEY` действует только при создании файла состояния.
+3. Проверьте права существующих ключей. Для скачивания требуется заголовок `X-Api-Key` с правом `download` либо `X-TWS-Download-Grant` с временным разрешением из результатов Prowlarr или Torznab. Клиенты, открывающие ссылку без заголовков, могут получить 401. Ссылки magnet от этого не зависят.
+4. Для трекеров с реквизитами используется первое зеркало. При смене источника сначала очистите прежние реквизиты. Диагностика HTTP и проверка реального поиска выполняются отдельно.
+
+## Возможности (`v1.1.3`)
 - **OpenStream TWS Native API v1:** структурированный поиск с `openstream-release-parser` v2.0 (отдельный WASM-ready crate), раздельные `listingId` / `contentId` / `revision`, структурированный `EpisodeSet` (сезон + диапазон `from..=to`), дедупликация по `infoHash` (`?dedupe=true`), SSE Streaming Search (`/api/tws/v1/search/stream`), OpenAPI 3.1 (`/api/tws/v1/openapi.json`).
 - **Настраиваемый автотест трекеров:** встроенный планировщик `TrackerAutoTester` (`search` / `diagnose`, интервал 5–1440 мин, выбор трекеров, авто-перелогин при `SessionExpired`, авто-отключение после N сбоев подряд, история прогонов, ручной запуск и метрики `tws_autotest_*`).
-- **Zero-Drop Reliable Monitoring:** автономный **Tracker Feed Engine** с пагинацией catch-up (`fetch_latest_page()` до 3 страниц + `gapDetected`), индивидуальными интервалами (`feed_interval_secs`) и **единой атомарной SQLite-транзакцией** (`releases` + `release_events` + `webhook_deliveries` + `feed_checkpoints`) + **Transactional Outbox Webhooks** (параллельная доставка, `HMAC-SHA256`, backoff, `dead_letter` + ручной retry).
-- **Adaptive Transport & External Gateway:** `ClientPool`, `AccessState` + `ResponseClassifier`, реальная автоматическая маршрутизация через **External Gateway** (FlareSolverr v3 / Byparr / OpenStream Gateway совместимый контракт, `GatewayDnsResolver`, фильтрация просроченных и чужих cookies, сохранение и переиспользование `User-Agent` для `cf_clearance`), расширенная диагностика (`read_body_prefix` 256 КБ + проверка поиска + живой тест шлюза) и мастер импорта Cookie (`Cookie:`, `Copy as cURL`, JSON).
+- **Мониторинг с восстановлением:** автономный **Tracker Feed Engine** с пагинацией catch-up (`fetch_latest_page()` 3 страницы, при повторном обходе до 12 + `gapDetected`), индивидуальными интервалами (`feed_interval_secs`) и **единой атомарной SQLite-транзакцией** (`releases` + `release_events` + `webhook_deliveries` + `feed_checkpoints`) + **Transactional Outbox Webhooks** (параллельная доставка, `HMAC-SHA256`, backoff, `dead_letter` + ручной retry).
+- **Adaptive Transport & External Gateway:** `ClientPool`, `AccessState` + `ResponseClassifier`, реальная автоматическая маршрутизация через **External Gateway** (контракт FlareSolverr v3, ограниченная совместимость с Byparr для GET, `GatewayDnsResolver`, фильтрация просроченных и чужих cookies, сохранение и переиспользование `User-Agent` для `cf_clearance`), расширенная диагностика (`read_body_prefix` 256 КБ + проверка поиска + живой тест шлюза) и мастер импорта Cookie (`Cookie:`, `Copy as cURL`, JSON).
 - **Plugin Ecosystem (Hot-Reload YAML):** 8 встроенных трекеров (`RuTor`, `NoNaMe Club`, `BigFANGroup`, `Kinozal (M)`, `RuTracker.org`, `seleZen`, `RiperAM`, `torrent.by`) + встроенный каталог и горячая перезагрузка пользовательских YAML-адаптеров без пересборки.
-- **Drop-in совместимость и AI:** Prowlarr REST API (`/api/v1/*`, `/{id}/download`), Torznab XML (`/torznab/*`), Prometheus (`/metrics`), полный MCP Server (`GET/POST /mcp`: `tools`, `resources`, `prompts`) и WebMCP.
+- **Клиентские API и AI:** Prowlarr REST API (`/api/v1/*`, `/{id}/download`), Torznab XML (`/torznab/*`), Prometheus (`/metrics`), полный MCP Server (`GET/POST /mcp`: `tools`, `resources`, `prompts`) и WebMCP.
 - **Безопасность:** production-гейт слабых дефолтов, `SafeDnsResolver` + redirect SSRF-защита, потоковый лимит `10 MiB` + BEP-3/BEP-52 валидация `.torrent`, memory-weighted Moka cache, in-memory SHA-256 индекс API-ключей (`AES-256-GCM` at rest), CSP/CSRF/`SameSite=Strict`, brute-force защита с `TWS_TRUSTED_PROXIES`.
 
 ## Быстрый старт

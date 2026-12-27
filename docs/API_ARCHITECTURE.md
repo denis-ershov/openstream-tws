@@ -1,13 +1,13 @@
 # API-архитектура OpenStream TWS
 
-> **Версия:** `1.1.2` (Stable API + Zero-Drop Monitoring + Configurable Auto-Test)  
+> **Версия:** `1.1.3` (права, временные разрешения и диагностика)
 > **OpenAPI 3.1:** `GET /api/tws/v1/openapi.json`
 
 ## 1. Аутентификация и права (Scopes)
 
 Для клиентских API (`/api/tws/v1/*`, `/api/v1/*`, `/{indexerId}/download`, `/torznab/*`, `/metrics`, `/mcp`) используется API-ключ:
 - заголовок `X-Api-Key: <key>` (рекомендуется; для `/mcp` также `Authorization: Bearer <key>`);
-- или query-параметр `?apikey=<key>`.
+- старый входной параметр `apikey` сохранён для совместимости там, где он поддерживался. Заголовок имеет приоритет. Не передавайте секреты в URL.
 
 Проверка ключа выполняется за `O(1)` по in-memory SHA-256 индексу. Поддерживаемые `scopes`: `search`, `download`, `read_trackers`.
 
@@ -43,3 +43,11 @@
 - Автономный мониторинг, автотест и Webhooks (SQLite Outbox): `POST /feed/run`, `GET/PATCH /autotest`, `POST /autotest/run`, `GET/POST /webhooks`, `PATCH/DELETE /webhooks/{id}`, `POST /webhooks/{id}/test`, `GET /webhooks/deliveries`, `POST /webhooks/deliveries/{id}/retry`.
 - Декларативные YAML-адаптеры (Hot-Reload): `GET /adapters/catalog`, `GET/POST /adapters`, `DELETE /adapters/{slug}`, `POST /adapters/reload`.
 - Ключи, кэш, логи: `GET/POST /api/admin/api-keys`, `POST /api-keys/{id}/reveal`, `DELETE /api-keys/{id}`, `POST /cache/clear`, `GET /logs`.
+
+## 6. Изменения контракта в 1.1.3
+
+- При создании ключа отсутствие поля scopes сохраняет прежний набор прав. Пустой массив и неизвестные значения дают HTTP 400. Torznab требует search для поиска. Для caps ключ не требуется. Чтение tws://trackers и вызов tws_list_trackers в MCP требуют read_trackers.
+- Сформированные TWS ссылки не содержат ключа API. Native API и MCP предполагают передачу X-Api-Key при скачивании. Prowlarr возвращает дополнительное поле downloadGrant, Torznab — атрибут twsdownloadgrant, если исходный ключ имеет search и download и цель не magnet. Разрешение действует 15 минут для пары индекса и адреса раздачи, повторно применимо до истечения срока или отзыва ключа. Передавать только в заголовке X-TWS-Download-Grant при GET /{indexerId}/download. Хранить как секрет. Клиенты без поддержки заголовков требуют адаптации. Отключённые трекеры не обслуживают загрузки.
+- В SSE события tracker содержат предварительные результаты отдельных источников. Поле releases события done заменяет предварительный список и учитывает глобальный лимит, сортировку и дедупликацию. partial отражает и ошибки отдельных источников.
+- В режиме search автотест возвращает skipped=true при пропуске из-за паузы. Пропуски не входят в passed и failed и не меняют счётчик автоотключения. В диагностике HTTP главная страница, поиск и шлюз имеют отдельные статусы и задержки.
+- В админке proxy_url возвращается маской. Отсутствие поля или неизменённая маска сохраняет настройку, пустая строка очищает её. Перед сменой основного зеркала или подключением нового шлюза нужно отдельным запросом очистить прежние реквизиты. Изменение имени пользователя сбрасывает прежний пароль, изменение пароля сбрасывает cookies и сессию.

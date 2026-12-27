@@ -4,10 +4,10 @@ use reqwest::Client;
 use serde::Serialize;
 
 use crate::models::TrackerConfig;
-use crate::trackers::{auth_headers, TrackerAuthContext};
-use crate::transport::gateway::{send_via_gateway, GatewayMethod};
+use crate::trackers::{TrackerAuthContext, auth_headers};
+use crate::transport::gateway::{GatewayMethod, send_via_gateway};
 use crate::transport::{
-    classify_html_body, classify_http_response, read_body_prefix, AccessState, TransportError,
+    AccessState, TransportError, classify_html_body, classify_http_response, read_body_prefix,
 };
 
 const DIAGNOSE_BODY_PREFIX_BYTES: usize = 256 * 1024;
@@ -99,8 +99,15 @@ pub async fn diagnose_tracker(
     auth: &TrackerAuthContext,
 ) -> TrackerDiagnosticReport {
     let mut results = Vec::with_capacity(tracker.mirrors.len());
+    let decode = |bytes: &[u8]| {
+        if matches!(tracker.slug.as_str(), "kinozal" | "rutracker") {
+            crate::encoding::decode_html(bytes, crate::encoding::TrackerEncoding::Windows1251)
+        } else {
+            String::from_utf8_lossy(bytes).into_owned()
+        }
+    };
 
-    for mirror in &tracker.mirrors {
+    for mirror in tracker.permitted_mirrors() {
         let started = Instant::now();
         let mut diag = match client.get(mirror).headers(auth_headers(auth)).send().await {
             Ok(resp) => {
@@ -118,13 +125,14 @@ pub async fn diagnose_tracker(
                 let location = headers
                     .get("location")
                     .and_then(|v| v.to_str().ok())
-                    .map(ToOwned::to_owned);
+                    .and_then(|s| url::Url::parse(s).ok())
+                    .map(|u| u.origin().ascii_serialization());
 
                 let (body_bytes, body_truncated, body_text, read_err) =
                     match read_body_prefix(resp, DIAGNOSE_BODY_PREFIX_BYTES).await {
                         Ok((bytes, truncated)) => {
                             let len = bytes.len();
-                            let text = String::from_utf8_lossy(&bytes).into_owned();
+                            let text = decode(&bytes);
                             (len, truncated, text, None)
                         }
                         Err(e) => (0, false, String::new(), Some(e)),
@@ -205,7 +213,12 @@ pub async fn diagnose_tracker(
         if let Some(probe_url) = search_probe_url_for_slug(&tracker.slug, mirror) {
             diag.search_probe_url = Some(probe_url.clone());
             let s_started = Instant::now();
-            match client.get(&probe_url).headers(auth_headers(auth)).send().await {
+            match client
+                .get(&probe_url)
+                .headers(auth_headers(auth))
+                .send()
+                .await
+            {
                 Ok(resp) => {
                     diag.search_latency_ms = Some(s_started.elapsed().as_millis() as u64);
                     let status = resp.status();
@@ -213,9 +226,10 @@ pub async fn diagnose_tracker(
                     diag.search_http_status = Some(status.as_u16());
                     match read_body_prefix(resp, DIAGNOSE_BODY_PREFIX_BYTES).await {
                         Ok((bytes, _)) => {
-                            let body = String::from_utf8_lossy(&bytes);
+                            let body = decode(&bytes);
                             if !status.is_success() {
-                                let te = classify_http_response(&tracker.name, status, &headers, &body);
+                                let te =
+                                    classify_http_response(&tracker.name, status, &headers, &body);
                                 diag.search_access_state = Some(te.state);
                                 diag.search_error = Some(te.message);
                             } else if let Some(te) = classify_html_body(
@@ -295,13 +309,9 @@ pub async fn diagnose_tracker(
         }
 
         // Итоговое состояние с учётом проверки поиска
-        let effective_state = match (diag.access_state, diag.search_access_state) {
-            (AccessState::Available, Some(s)) if s != AccessState::Available => s,
-            (primary, _) => primary,
-        };
+        let effective_state = diag.search_access_state.unwrap_or(diag.access_state);
         diag.recommendation = recommendation_for(
             effective_state,
-            diag.cf_ray.is_some(),
             diag.gateway_access_state == Some(AccessState::Available),
         );
 
@@ -323,32 +333,16 @@ pub async fn diagnose_tracker(
     }
 }
 
-fn recommendation_for(state: AccessState, has_cf: bool, gateway_ok: bool) -> String {
+fn recommendation_for(state: AccessState, gateway_ok: bool) -> String {
     if gateway_ok && state != AccessState::Available {
-        return "Direct access blocked, but External Gateway succeeded — TWS will automatically route requests through the configured gateway.".to_string();
+        return "Ответ шлюза получен. Авторизация и разбор выдачи требуют отдельной проверки."
+            .to_string();
     }
     match state {
-        AccessState::Available => "Mirror and search endpoint are accessible and healthy.".to_string(),
-        AccessState::SessionExpired | AccessState::AuthenticationRequired => {
-            "Sign in via Relogin or paste a fresh Cookie from your browser using the Cookie Import wizard.".to_string()
-        }
-        AccessState::CaptchaRequired => {
-            "Open the mirror in your browser, complete the check manually, then paste the resulting Cookie or configure a residential/VPN proxy or External Gateway.".to_string()
-        }
-        AccessState::ChallengeRequired => {
-            if has_cf {
-                "Cloudflare anti-bot challenge detected (CF-Ray present). Configure an External Gateway, clean proxy IP, alternate mirror, or import a valid browser session Cookie.".to_string()
-            } else {
-                "Anti-bot JS challenge detected. Configure an External Gateway, alternate mirror, proxy, or import a browser Cookie.".to_string()
-            }
-        }
-        AccessState::AccessDenied => {
-            if has_cf {
-                "HTTP 403 from Cloudflare edge — likely server IP/ASN block. Configure a per-tracker proxy, External Gateway, or alternate mirror.".to_string()
-            } else {
-                "HTTP 403 Access Denied — server IP or User-Agent may be blocked by the tracker; try a per-tracker proxy, External Gateway, or another mirror.".to_string()
-            }
-        }
+        AccessState::Available => "HTTP-проверка пройдена. Для проверки выдачи выполните тест поиска.".to_string(),
+        AccessState::SessionExpired | AccessState::AuthenticationRequired => "Требуется повторный вход.".to_string(),
+        AccessState::CaptchaRequired | AccessState::ChallengeRequired => "Сайт запросил интерактивную проверку. Используйте разрешённый способ входа.".to_string(),
+        AccessState::AccessDenied => "Доступ запрещён. Проверьте права учётной записи и условия доступа.".to_string(),
         AccessState::RateLimited => {
             "HTTP 429 Too Many Requests — lower 'Rate limit / min' for this tracker and wait for cooldown.".to_string()
         }
@@ -375,7 +369,8 @@ pub fn normalize_imported_cookie(raw: &str) -> Option<String> {
 
     // 1. JSON array of {name, value}
     if trimmed.starts_with('[')
-        && let Ok(serde_json::Value::Array(arr)) = serde_json::from_str::<serde_json::Value>(trimmed)
+        && let Ok(serde_json::Value::Array(arr)) =
+            serde_json::from_str::<serde_json::Value>(trimmed)
     {
         let pairs: Vec<String> = arr
             .iter()

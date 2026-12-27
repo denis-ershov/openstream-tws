@@ -2,21 +2,21 @@ use std::collections::HashMap;
 use std::convert::Infallible;
 use std::time::Duration;
 
+use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use serde::{Deserialize, Serialize};
-use tokio_stream::wrappers::ReceiverStream;
 use tokio_stream::StreamExt;
+use tokio_stream::wrappers::ReceiverStream;
 
 use crate::api::AppState;
 use crate::engine::StreamSearchEvent;
 use crate::history::{compute_content_id, compute_listing_id};
 use crate::models::{SearchRequest, TrackerRelease, TrackerSearchDiagnostic};
-use crate::parser::{parse_release_metadata, DynamicRange, ReleaseMetadata};
+use crate::parser::{DynamicRange, ReleaseMetadata, parse_release_metadata};
 
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct TwsFilterParams {
@@ -144,15 +144,18 @@ pub fn filter_and_enrich(
     releases: Vec<TrackerRelease>,
     params: &TwsFilterParams,
     base_url: &str,
-    api_key_for_download: Option<&str>,
 ) -> Vec<TwsReleaseDto> {
     let qualities = split_csv_lower(&params.quality);
     let hdrs = split_csv_lower(&params.hdr);
     let sources = split_csv_lower(&params.source);
     let audios = split_csv_lower(&params.audio);
     let studios = split_csv_lower(&params.studio);
-    let min_bytes = params.min_size_gb.map(|g| (g * 1024.0 * 1024.0 * 1024.0) as u64);
-    let max_bytes = params.max_size_gb.map(|g| (g * 1024.0 * 1024.0 * 1024.0) as u64);
+    let min_bytes = params
+        .min_size_gb
+        .map(|g| (g * 1024.0 * 1024.0 * 1024.0) as u64);
+    let max_bytes = params
+        .max_size_gb
+        .map(|g| (g * 1024.0 * 1024.0 * 1024.0) as u64);
 
     let mut items: Vec<TwsReleaseDto> = releases
         .into_iter()
@@ -163,13 +166,15 @@ pub fn filter_and_enrich(
                 return None;
             }
             if let Some(min_s) = params.min_seeders
-                && rel.seeders.unwrap_or(0) < min_s {
-                    return None;
-                }
+                && rel.seeders.unwrap_or(0) < min_s
+            {
+                return None;
+            }
             if let Some(min_b) = min_bytes
-                && rel.size.unwrap_or(0) < min_b {
-                    return None;
-                }
+                && rel.size.unwrap_or(0) < min_b
+            {
+                return None;
+            }
             if let Some(max_b) = max_bytes {
                 let sz = rel.size.unwrap_or(0);
                 if sz > 0 && sz > max_b {
@@ -177,13 +182,15 @@ pub fn filter_and_enrich(
                 }
             }
             if let Some(req_season) = params.season
-                && meta.season != Some(req_season) {
-                    return None;
-                }
+                && meta.season != Some(req_season)
+            {
+                return None;
+            }
             if let Some(req_subs) = params.subtitles
-                && meta.has_subtitles != req_subs {
-                    return None;
-                }
+                && meta.has_subtitles != req_subs
+            {
+                return None;
+            }
             if !qualities.is_empty() {
                 let res = meta.resolution.as_ref()?;
                 if !qualities.iter().any(|q| res.eq_ignore_ascii_case(q)) {
@@ -211,9 +218,17 @@ pub fn filter_and_enrich(
             }
             if !audios.is_empty() {
                 let matched = audios.iter().any(|want| {
-                    meta.audio_languages.iter().any(|l| l.eq_ignore_ascii_case(want))
-                        || meta.audio_types.iter().any(|t| t.eq_ignore_ascii_case(want))
-                        || meta.audio_codecs.iter().any(|c| c.eq_ignore_ascii_case(want))
+                    meta.audio_languages
+                        .iter()
+                        .any(|l| l.eq_ignore_ascii_case(want))
+                        || meta
+                            .audio_types
+                            .iter()
+                            .any(|t| t.eq_ignore_ascii_case(want))
+                        || meta
+                            .audio_codecs
+                            .iter()
+                            .any(|c| c.eq_ignore_ascii_case(want))
                 });
                 if !matched {
                     return None;
@@ -236,14 +251,6 @@ pub fn filter_and_enrich(
             let dl_target = rel.download_target.as_deref().unwrap_or(&rel.guid);
             let download_url = if dl_target.starts_with("magnet:") {
                 None
-            } else if let Some(key) = api_key_for_download {
-                Some(format!(
-                    "{}/{}/download?apikey={}&guid={}",
-                    base_url,
-                    rel.indexer_id,
-                    urlencoding::encode(key),
-                    urlencoding::encode(dl_target)
-                ))
             } else {
                 Some(format!(
                     "{}/{}/download?guid={}",
@@ -417,21 +424,15 @@ pub async fn search_v1(
             indexer_ids,
             include_disabled: false,
             ignore_cooldown: false,
-            limit: 500,
+            limit: 0,
             bypass_cache: params.bypass_cache.unwrap_or(false),
         })
         .await;
 
     let total_before_filter = outcome.releases.len();
     let base_url = state.resolve_base_url(&headers);
-    let api_key = params.apikey.clone().or_else(|| {
-        headers
-            .get("x-api-key")
-            .and_then(|v| v.to_str().ok())
-            .map(ToOwned::to_owned)
-    });
 
-    let releases = filter_and_enrich(outcome.releases, &params, &base_url, api_key.as_deref());
+    let releases = filter_and_enrich(outcome.releases, &params, &base_url);
     let total = releases.len();
 
     Json(TwsSearchResponse {
@@ -480,12 +481,6 @@ pub async fn search_stream_v1(
     };
 
     let base_url = state.resolve_base_url(&headers);
-    let api_key = params.apikey.clone().or_else(|| {
-        headers
-            .get("x-api-key")
-            .and_then(|v| v.to_str().ok())
-            .map(ToOwned::to_owned)
-    });
 
     let rx = state.engine.search_stream(SearchRequest {
         query: params.q.clone().unwrap_or_default().trim().to_string(),
@@ -494,18 +489,20 @@ pub async fn search_stream_v1(
         indexer_ids,
         include_disabled: false,
         ignore_cooldown: false,
-        limit: 500,
+        limit: 0,
         bypass_cache: params.bypass_cache.unwrap_or(false),
     });
 
+    let mut combined = Vec::new();
     let stream = ReceiverStream::new(rx).map(move |ev| -> Result<Event, Infallible> {
         match ev {
             StreamSearchEvent::Tracker {
                 diagnostic,
                 releases,
             } => {
+                combined.extend(releases.iter().cloned());
                 let enriched =
-                    filter_and_enrich(releases, &params, &base_url, api_key.as_deref());
+                    filter_and_enrich(releases, &params, &base_url);
                 let payload = serde_json::json!({
                     "diagnostic": diagnostic,
                     "releases": enriched,
@@ -518,7 +515,9 @@ pub async fn search_stream_v1(
                 partial,
                 total_latency_ms,
             } => {
+                crate::engine::sort_releases(&mut combined);
                 let payload = serde_json::json!({
+                    "releases": filter_and_enrich(std::mem::take(&mut combined), &params, &base_url),
                     "partial": partial,
                     "latencyMs": total_latency_ms,
                 });
@@ -756,7 +755,8 @@ mod tests {
     fn filters_releases_by_quality_hdr_and_studio() {
         let sample = vec![
             TrackerRelease {
-                title: "Гарри Поттер / S1E1-2 (2026) WEB-DL 2160p DV HDR10+ Movie Dubbing RUS".to_string(),
+                title: "Гарри Поттер / S1E1-2 (2026) WEB-DL 2160p DV HDR10+ Movie Dubbing RUS"
+                    .to_string(),
                 guid: "g1".to_string(),
                 info_url: None,
                 download_target: None,
@@ -795,7 +795,7 @@ mod tests {
             studio: Some("movie dubbing".to_string()),
             ..Default::default()
         };
-        let filtered = filter_and_enrich(sample, &params, "http://localhost:9117", None);
+        let filtered = filter_and_enrich(sample, &params, "http://localhost:9117");
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].guid, "g1");
         assert_eq!(filtered[0].metadata.resolution.as_deref(), Some("2160p"));
@@ -843,7 +843,7 @@ mod tests {
             dedupe: Some(true),
             ..Default::default()
         };
-        let res = filter_and_enrich(sample, &params, "http://localhost:9117", None);
+        let res = filter_and_enrich(sample, &params, "http://localhost:9117");
         assert_eq!(res.len(), 1);
         assert_eq!(res[0].indexer, "torrent.by");
         assert_eq!(res[0].seeders, 320);
@@ -851,7 +851,10 @@ mod tests {
         assert_eq!(res[0].alt_indexers, vec!["RuTor".to_string()]);
         assert!(res[0].listing_id.starts_with("tws:"));
         assert_eq!(res[0].release_id, res[0].listing_id);
-        assert_eq!(res[0].content_id.as_deref(), Some(format!("btih:{hash}").as_str()));
+        assert_eq!(
+            res[0].content_id.as_deref(),
+            Some(format!("btih:{hash}").as_str())
+        );
     }
 
     #[test]

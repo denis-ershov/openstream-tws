@@ -1,11 +1,11 @@
 use reqwest::Client;
 use scraper::{Html, Selector};
 
-use crate::encoding::{encode_query_component, TrackerEncoding};
+use crate::encoding::{TrackerEncoding, encode_query_component};
 use crate::models::{SearchRequest, TrackerConfig, TrackerRelease};
 use crate::trackers::{
-    extract_info_hash, infer_video_categories, parse_size_bytes, parse_u32, resolve_url,
-    transport_get_html, BoxFuture, TrackerAdapter, TrackerAuthContext,
+    BoxFuture, TrackerAdapter, TrackerAuthContext, extract_info_hash, infer_video_categories,
+    parse_size_bytes, parse_u32, resolve_url, transport_get_html,
 };
 
 pub struct RuTorAdapter;
@@ -83,7 +83,11 @@ impl TrackerAdapter for RuTorAdapter {
     }
 }
 
-pub fn parse_rutor_html(html_text: &str, base_url: &str, cfg: &TrackerConfig) -> Vec<TrackerRelease> {
+pub fn parse_rutor_html(
+    html_text: &str,
+    base_url: &str,
+    cfg: &TrackerConfig,
+) -> Vec<TrackerRelease> {
     let doc = Html::parse_document(html_text);
     let row_sel = Selector::parse("tr").unwrap();
     let magnet_sel = Selector::parse("a[href^=\"magnet:?xt=\"]").unwrap();
@@ -119,11 +123,15 @@ pub fn parse_rutor_html(html_text: &str, base_url: &str, cfg: &TrackerConfig) ->
         let mut size = None;
         for td in row.select(&td_sel) {
             let txt = td.text().collect::<String>();
-            if (txt.contains("GB") || txt.contains("MB") || txt.contains("TB") || txt.contains("KB"))
-                && let Some(parsed) = parse_size_bytes(&txt) {
-                    size = Some(parsed);
-                    break;
-                }
+            if (txt.contains("GB")
+                || txt.contains("MB")
+                || txt.contains("TB")
+                || txt.contains("KB"))
+                && let Some(parsed) = parse_size_bytes(&txt)
+            {
+                size = Some(parsed);
+                break;
+            }
         }
 
         let seeders = row
@@ -177,10 +185,16 @@ mod tests {
             <td align="center"><span class="green">124</span> / <span class="red">12</span></td>
           </tr>
         </table>"#;
-        let cfg = default_trackers(12).into_iter().find(|t| t.slug == "rutor").unwrap();
+        let cfg = default_trackers(12)
+            .into_iter()
+            .find(|t| t.slug == "rutor")
+            .unwrap();
         let items = parse_rutor_html(html, "https://rutor.info", &cfg);
         assert_eq!(items.len(), 1);
-        assert_eq!(items[0].info_hash.as_deref(), Some("0123456789abcdef0123456789abcdef01234567"));
+        assert_eq!(
+            items[0].info_hash.as_deref(),
+            Some("0123456789abcdef0123456789abcdef01234567")
+        );
         assert_eq!(items[0].seeders, Some(124));
         assert_eq!(items[0].categories, vec![5000]);
     }

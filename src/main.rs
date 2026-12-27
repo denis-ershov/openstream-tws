@@ -7,7 +7,7 @@ use std::time::Duration;
 use tokio::sync::RwLock;
 use tracing_subscriber::EnvFilter;
 
-use openstream_tws::api::{build_router, AppState};
+use openstream_tws::api::{AppState, build_router};
 use openstream_tws::autotest::TrackerAutoTester;
 use openstream_tws::config::AppConfig;
 use openstream_tws::engine::SearchEngine;
@@ -59,8 +59,9 @@ async fn main() -> anyhow::Result<()> {
 
     tracing_subscriber::fmt()
         .with_env_filter(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new(format!("{},html5ever=error", config.log_level))),
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+                EnvFilter::new(format!("{},html5ever=error", config.log_level))
+            }),
         )
         .init();
 
@@ -86,6 +87,17 @@ async fn main() -> anyhow::Result<()> {
         config.default_timeout_secs,
         extra_trackers,
     )?);
+
+    if let Some(path) = std::env::var_os("TWS_TRACKER_ACCOUNTS_FILE").filter(|p| !p.is_empty()) {
+        anyhow::ensure!(
+            !config.master_key_is_default,
+            "Для импорта задайте собственный TWS_MASTER_KEY"
+        );
+        let count = store
+            .provision_tracker_accounts(std::path::Path::new(&path))
+            .await?;
+        tracing::info!(count, "Завершена первичная настройка трекеров");
+    }
 
     let history = Arc::new(ReleaseHistoryStore::open(&config.data_dir)?);
     let webhooks = WebhookDispatcher::spawn(Arc::clone(&store), Arc::clone(&history));

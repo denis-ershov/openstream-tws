@@ -1,7 +1,7 @@
+use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::IntoResponse;
-use axum::Json;
 
 use crate::api::AppState;
 
@@ -18,6 +18,7 @@ pub async fn openapi_spec(State(state): State<AppState>, headers: HeaderMap) -> 
         "servers": [{ "url": base_url }],
         "components": {
             "securitySchemes": {
+                "DownloadGrant": { "type": "apiKey", "in": "header", "name": "X-TWS-Download-Grant" },
                 "ApiKeyHeader": { "type": "apiKey", "in": "header", "name": "X-Api-Key" },
                 "ApiKeyQuery": { "type": "apiKey", "in": "query", "name": "apikey" }
             }
@@ -60,7 +61,7 @@ pub async fn openapi_spec(State(state): State<AppState>, headers: HeaderMap) -> 
             },
             "/api/tws/v1/search/stream": {
                 "get": {
-                    "summary": "SSE streaming search emitting per-tracker partial results (`event: tracker`, `event: done`)",
+                    "summary": "События tracker содержат предварительную выдачу, done.releases — итог по всем источникам",
                     "parameters": [
                         { "name": "q", "in": "query", "schema": { "type": "string" } },
                         { "name": "imdb_id", "in": "query", "schema": { "type": "string" } },
@@ -114,7 +115,8 @@ pub async fn openapi_spec(State(state): State<AppState>, headers: HeaderMap) -> 
             },
             "/{indexerId}/download": {
                 "get": {
-                    "summary": "SSRF-protected .torrent proxy download or 302 redirect to magnet:",
+                    "summary": "Загрузка с правом download или временным разрешением на конкретную раздачу",
+                    "security": [{"ApiKeyHeader":[]},{"ApiKeyQuery":[]},{"DownloadGrant":[]}],
                     "parameters": [
                         { "name": "indexerId", "in": "path", "required": true, "schema": { "type": "integer" } },
                         { "name": "guid", "in": "query", "required": true, "schema": { "type": "string" } }

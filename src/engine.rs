@@ -5,12 +5,12 @@ use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use governor::{clock::DefaultClock, state::InMemoryState, state::NotKeyed, Quota, RateLimiter};
+use governor::{Quota, RateLimiter, clock::DefaultClock, state::InMemoryState, state::NotKeyed};
 use moka::future::Cache;
-use tokio::sync::{broadcast, mpsc, RwLock, Semaphore};
+use tokio::sync::{RwLock, Semaphore, broadcast, mpsc};
 use tokio::task::JoinSet;
 
-use crate::history::{normalize_listing_guid, ReleaseHistoryStore};
+use crate::history::{ReleaseHistoryStore, normalize_listing_guid};
 use crate::models::{
     DownloadArtifact, LogEntry, SearchOutcome, SearchRequest, TrackerCapabilities, TrackerConfig,
     TrackerHealthSnapshot, TrackerRelease, TrackerSearchDiagnostic,
@@ -18,11 +18,11 @@ use crate::models::{
 use crate::storage::StateStore;
 use crate::trackers::declarative::DeclarativeTrackerSpec;
 use crate::trackers::{
-    adapter_for_slug, capabilities_for_slug, ensure_allowed_download_host, TrackerAuthContext,
+    TrackerAuthContext, adapter_for_slug, capabilities_for_slug, ensure_allowed_download_host,
 };
 use crate::transport::{
-    diagnose_tracker as run_tracker_diagnosis, AccessState, ClientPool, TrackerDiagnosticReport,
-    TransportError,
+    AccessState, ClientPool, TrackerDiagnosticReport, TransportError,
+    diagnose_tracker as run_tracker_diagnosis,
 };
 use crate::webhooks::WebhookDispatcher;
 
@@ -183,7 +183,10 @@ impl SearchEngine {
     }
 
     /// Горячая перезагрузка декларативных YAML-адаптеров без перезапуска сервера.
-    pub fn reload_declarative_specs(&self, specs: HashMap<String, DeclarativeTrackerSpec>) -> usize {
+    pub fn reload_declarative_specs(
+        &self,
+        specs: HashMap<String, DeclarativeTrackerSpec>,
+    ) -> usize {
         let count = specs.len();
         let mut guard = self
             .declarative_specs
@@ -203,7 +206,10 @@ impl SearchEngine {
         list
     }
 
-    pub async fn diagnose_tracker(&self, tracker_id: u32) -> anyhow::Result<TrackerDiagnosticReport> {
+    pub async fn diagnose_tracker(
+        &self,
+        tracker_id: u32,
+    ) -> anyhow::Result<TrackerDiagnosticReport> {
         let tracker = self
             .store
             .get_tracker_by_id(tracker_id)
@@ -270,7 +276,8 @@ impl SearchEngine {
     pub async fn clear_cache(&self) {
         self.cache.invalidate_all();
         self.cache.run_pending_tasks().await;
-        self.push_log("info", "cache", "Search cache cleared manually").await;
+        self.push_log("info", "cache", "Search cache cleared manually")
+            .await;
     }
 
     /// Тихая инвалидация поискового кэша (вызывается при изменении конфигурации трекеров / YAML-адаптеров).
@@ -437,12 +444,14 @@ impl SearchEngine {
                 let req_clone = req.clone();
                 join_set.spawn(async move {
                     let _permit = eng.concurrency_limit.acquire().await.ok();
-                    eng.search_single_tracker(tracker, &req_clone).await
+                    eng.search_single_tracker(tracker, &req_clone, started)
+                        .await
                 });
             }
 
             let mut partial = false;
-            let deadline_sleep = tokio::time::sleep(engine.search_deadline);
+            let deadline_sleep =
+                tokio::time::sleep(engine.search_deadline.saturating_sub(started.elapsed()));
             tokio::pin!(deadline_sleep);
 
             loop {
@@ -451,6 +460,7 @@ impl SearchEngine {
                     maybe_res = join_set.join_next() => {
                         match maybe_res {
                             Some(Ok((items, diag))) => {
+                                partial |= !diag.ok;
                                 pending_meta.remove(&diag.indexer_id);
                                 if !items.is_empty() {
                                     engine.enqueue_history_batch(items.clone());
@@ -460,18 +470,19 @@ impl SearchEngine {
                                     return;
                                 }
                             }
-                            Some(Err(_)) => {}
+                            Some(Err(_)) => {partial = true;}
                             None => break,
                         }
                     }
                     _ = &mut deadline_sleep => {
-                        partial = !pending_meta.is_empty();
+                        partial |= !pending_meta.is_empty();
                         join_set.abort_all();
                         let elapsed = started.elapsed().as_millis() as u64;
                         let deadline_ms = engine.search_deadline.as_millis() as u64;
                         for (id, (slug, name)) in pending_meta.drain() {
                             let diag = TrackerSearchDiagnostic {
-                                indexer_id: id,
+                                skipped: false,
+                    indexer_id: id,
                                 slug,
                                 name,
                                 ok: false,
@@ -524,7 +535,8 @@ impl SearchEngine {
             };
         }
 
-        let mut pending_meta: HashMap<u32, (String, String)> = HashMap::with_capacity(selected.len());
+        let mut pending_meta: HashMap<u32, (String, String)> =
+            HashMap::with_capacity(selected.len());
         let mut join_set = JoinSet::new();
         for tracker in selected {
             pending_meta.insert(tracker.id, (tracker.slug.clone(), tracker.name.clone()));
@@ -532,7 +544,9 @@ impl SearchEngine {
             let req_clone = req.clone();
             join_set.spawn(async move {
                 let _permit = engine.concurrency_limit.acquire().await.ok();
-                engine.search_single_tracker(tracker, &req_clone).await
+                engine
+                    .search_single_tracker(tracker, &req_clone, started)
+                    .await
             });
         }
 
@@ -540,7 +554,8 @@ impl SearchEngine {
         let mut diagnostics = Vec::new();
         let mut partial = false;
 
-        let deadline_sleep = tokio::time::sleep(self.search_deadline);
+        let deadline_sleep =
+            tokio::time::sleep(self.search_deadline.saturating_sub(started.elapsed()));
         tokio::pin!(deadline_sleep);
 
         loop {
@@ -549,16 +564,17 @@ impl SearchEngine {
                 maybe_res = join_set.join_next() => {
                     match maybe_res {
                         Some(Ok((mut items, diag))) => {
-                            pending_meta.remove(&diag.indexer_id);
+                            partial |= !diag.ok;
+                                pending_meta.remove(&diag.indexer_id);
                             releases.append(&mut items);
                             diagnostics.push(diag);
                         }
-                        Some(Err(_)) => {}
+                        Some(Err(_)) => {partial = true;}
                         None => break,
                     }
                 }
                 _ = &mut deadline_sleep => {
-                    partial = !pending_meta.is_empty();
+                    partial |= !pending_meta.is_empty();
                     join_set.abort_all();
                     let elapsed = started.elapsed().as_millis() as u64;
                     let deadline_ms = self.search_deadline.as_millis() as u64;
@@ -571,7 +587,8 @@ impl SearchEngine {
                         )
                         .await;
                         diagnostics.push(TrackerSearchDiagnostic {
-                            indexer_id: id,
+                            skipped: false,
+                    indexer_id: id,
                             slug,
                             name,
                             ok: false,
@@ -603,12 +620,7 @@ impl SearchEngine {
             });
         }
 
-        releases.sort_by(|a, b| {
-            b.seeders
-                .unwrap_or(0)
-                .cmp(&a.seeders.unwrap_or(0))
-                .then_with(|| b.size.unwrap_or(0).cmp(&a.size.unwrap_or(0)))
-        });
+        sort_releases(&mut releases);
 
         SearchOutcome {
             releases,
@@ -623,45 +635,50 @@ impl SearchEngine {
         &self,
         tracker: TrackerConfig,
         req: &SearchRequest,
+        search_started: Instant,
     ) -> (Vec<TrackerRelease>, TrackerSearchDiagnostic) {
         let started = Instant::now();
 
         // Cooldown check (Circuit Breaker, 429 Retry-After или ручная пауза после капчи/авторизации).
         // `bypass_cache` НЕ обходит cooldown — его может игнорировать только явный админский `ignore_cooldown`.
         if !req.ignore_cooldown
-            && let Some((state, remaining_secs)) = self.active_cooldown(tracker.id).await {
-                let err_msg = match state {
-                    AccessState::RateLimited => {
-                        format!("Rate limited (cooldown {remaining_secs}s)")
-                    }
-                    AccessState::CaptchaRequired => {
-                        format!("CAPTCHA required — paused for {remaining_secs}s (reset after updating cookie/proxy)")
-                    }
-                    AccessState::ChallengeRequired => {
-                        format!("Anti-bot challenge detected — paused for {remaining_secs}s")
-                    }
-                    AccessState::AuthenticationRequired | AccessState::SessionExpired => {
-                        format!("Authentication needed — paused for {remaining_secs}s")
-                    }
-                    _ => format!("Circuit breaker open (cooldown {remaining_secs}s)"),
-                };
-                return (
-                    Vec::new(),
-                    TrackerSearchDiagnostic {
-                        indexer_id: tracker.id,
-                        slug: tracker.slug,
-                        name: tracker.name,
-                        ok: false,
-                        access_state: state,
-                        http_status: None,
-                        latency_ms: 0,
-                        count: 0,
-                        error: Some(err_msg),
-                        mirror: None,
-                        via_gateway: false,
-                    },
-                );
-            }
+            && let Some((state, remaining_secs)) = self.active_cooldown(tracker.id).await
+        {
+            let err_msg = match state {
+                AccessState::RateLimited => {
+                    format!("Rate limited (cooldown {remaining_secs}s)")
+                }
+                AccessState::CaptchaRequired => {
+                    format!(
+                        "CAPTCHA required — paused for {remaining_secs}s (reset after updating cookie/proxy)"
+                    )
+                }
+                AccessState::ChallengeRequired => {
+                    format!("Anti-bot challenge detected — paused for {remaining_secs}s")
+                }
+                AccessState::AuthenticationRequired | AccessState::SessionExpired => {
+                    format!("Authentication needed — paused for {remaining_secs}s")
+                }
+                _ => format!("Circuit breaker open (cooldown {remaining_secs}s)"),
+            };
+            return (
+                Vec::new(),
+                TrackerSearchDiagnostic {
+                    skipped: true,
+                    indexer_id: tracker.id,
+                    slug: tracker.slug,
+                    name: tracker.name,
+                    ok: false,
+                    access_state: state,
+                    http_status: None,
+                    latency_ms: 0,
+                    count: 0,
+                    error: Some(err_msg),
+                    mirror: None,
+                    via_gateway: false,
+                },
+            );
+        }
 
         let adapter = {
             let guard = self
@@ -674,6 +691,7 @@ impl SearchEngine {
             return (
                 Vec::new(),
                 TrackerSearchDiagnostic {
+                    skipped: false,
                     indexer_id: tracker.id,
                     slug: tracker.slug,
                     name: tracker.name,
@@ -700,6 +718,7 @@ impl SearchEngine {
                 return (
                     Vec::new(),
                     TrackerSearchDiagnostic {
+                        skipped: false,
                         indexer_id: tracker.id,
                         slug: tracker.slug,
                         name: tracker.name,
@@ -717,12 +736,21 @@ impl SearchEngine {
         };
 
         let mut auth = self.build_auth_context(&tracker);
+        auth.deadline = Some(search_started + self.search_deadline);
         let mut best_err = TransportError::new(AccessState::NetworkError, "No mirrors configured");
         let mut best_mirror: Option<String> = tracker.mirrors.first().cloned();
         let mut relogin_attempted = false;
 
-        for mirror in &tracker.mirrors {
+        for mirror in tracker.permitted_mirrors() {
             // Если трекер требует авторизацию и куки ещё нет — логинимся один раз и сохраняем сессию
+            if tracker.requires_auth
+                && auth.cookie.is_none()
+                && (auth.username.is_none() || auth.password.is_none())
+            {
+                best_err =
+                    TransportError::new(AccessState::AuthenticationRequired, "Требуется вход");
+                break;
+            }
             if tracker.requires_auth
                 && auth.cookie.is_none()
                 && auth.username.is_some()
@@ -734,7 +762,10 @@ impl SearchEngine {
                 match adapter.login(&client, mirror, &auth).await {
                     Ok(Some(cookie)) => {
                         auth.cookie = Some(cookie.clone());
-                        let _ = self.store.save_session_cookie(tracker.id, &cookie).await;
+                        let _ = self
+                            .store
+                            .save_session(&tracker, &cookie, None, false)
+                            .await;
                     }
                     Ok(None) => {}
                     Err(err) => {
@@ -757,18 +788,22 @@ impl SearchEngine {
             if let Err(ref err) = attempt_res {
                 let te = TransportError::from_anyhow(err);
                 if te.state == AccessState::SessionExpired
+                    && tracker.cookie_enc.is_none()
                     && !relogin_attempted
                     && auth.username.is_some()
                     && auth.password.is_some()
                 {
                     relogin_attempted = true;
-                    let _ = self.store.clear_session_cookie(tracker.id).await;
+
                     self.acquire_rate_limit(tracker.id, tracker.rate_limit_per_min)
                         .await;
                     match adapter.login(&client, mirror, &auth).await {
                         Ok(Some(new_cookie)) => {
                             auth.cookie = Some(new_cookie.clone());
-                            let _ = self.store.save_session_cookie(tracker.id, &new_cookie).await;
+                            let _ = self
+                                .store
+                                .save_session(&tracker, &new_cookie, None, false)
+                                .await;
                             self.push_log(
                                 "info",
                                 &tracker.slug,
@@ -777,7 +812,8 @@ impl SearchEngine {
                             .await;
                             self.acquire_rate_limit(tracker.id, tracker.rate_limit_per_min)
                                 .await;
-                            attempt_res = adapter.search(&client, mirror, &tracker, &auth, req).await;
+                            attempt_res =
+                                adapter.search(&client, mirror, &tracker, &auth, req).await;
                         }
                         Ok(None) => {}
                         Err(login_err) => {
@@ -795,12 +831,14 @@ impl SearchEngine {
                         let fresh_ua = auth.take_refreshed_user_agent();
                         let _ = self
                             .store
-                            .save_session_cookie_with_ua(tracker.id, &fresh_cookie, fresh_ua.as_deref())
+                            .save_session(&tracker, &fresh_cookie, fresh_ua.as_deref(), false)
                             .await;
                         self.push_log(
                             "info",
                             &tracker.slug,
-                            format!("Session cookie + UA refreshed via External Gateway ({mirror})"),
+                            format!(
+                                "Session cookie + UA refreshed via External Gateway ({mirror})"
+                            ),
                         )
                         .await;
                     }
@@ -808,9 +846,10 @@ impl SearchEngine {
                     return (
                         items.clone(),
                         TrackerSearchDiagnostic {
+                            skipped: false,
                             indexer_id: tracker.id,
-                            slug: tracker.slug,
-                            name: tracker.name,
+                            slug: tracker.slug.clone(),
+                            name: tracker.name.clone(),
                             ok: true,
                             access_state: AccessState::Available,
                             http_status: Some(200),
@@ -832,7 +871,7 @@ impl SearchEngine {
                         best_mirror = Some(mirror.clone());
                     }
                     // Если сервер явно ответил 429 — нет смысла долбить остальные зеркала того же трекера
-                    if te.state == AccessState::RateLimited {
+                    if te.state.needs_manual_attention() || te.state == AccessState::AccessDenied {
                         break;
                     }
                 }
@@ -852,6 +891,7 @@ impl SearchEngine {
         (
             Vec::new(),
             TrackerSearchDiagnostic {
+                skipped: false,
                 indexer_id: tracker.id,
                 slug: tracker.slug,
                 name: tracker.name,
@@ -877,13 +917,14 @@ impl SearchEngine {
         per_page_limit: usize,
     ) -> FeedCatchupResult {
         let started = Instant::now();
-        let max_pages = max_pages.clamp(1, 5);
+        let max_pages = max_pages.clamp(1, 12);
         let prev_norm = prev_top_guid.map(normalize_listing_guid);
 
         if let Some((state, remaining_secs)) = self.active_cooldown(tracker.id).await {
             return FeedCatchupResult {
                 releases: Vec::new(),
                 diagnostic: TrackerSearchDiagnostic {
+                    skipped: true,
                     indexer_id: tracker.id,
                     slug: tracker.slug,
                     name: tracker.name,
@@ -912,6 +953,7 @@ impl SearchEngine {
             return FeedCatchupResult {
                 releases: Vec::new(),
                 diagnostic: TrackerSearchDiagnostic {
+                    skipped: false,
                     indexer_id: tracker.id,
                     slug: tracker.slug,
                     name: tracker.name,
@@ -940,6 +982,7 @@ impl SearchEngine {
                 return FeedCatchupResult {
                     releases: Vec::new(),
                     diagnostic: TrackerSearchDiagnostic {
+                        skipped: false,
                         indexer_id: tracker.id,
                         slug: tracker.slug,
                         name: tracker.name,
@@ -963,7 +1006,15 @@ impl SearchEngine {
         let mut best_mirror: Option<String> = tracker.mirrors.first().cloned();
         let mut relogin_attempted = false;
 
-        for mirror in &tracker.mirrors {
+        for mirror in tracker.permitted_mirrors() {
+            if tracker.requires_auth
+                && auth.cookie.is_none()
+                && (auth.username.is_none() || auth.password.is_none())
+            {
+                best_err =
+                    TransportError::new(AccessState::AuthenticationRequired, "Требуется вход");
+                break;
+            }
             if tracker.requires_auth
                 && auth.cookie.is_none()
                 && auth.username.is_some()
@@ -972,9 +1023,20 @@ impl SearchEngine {
                 relogin_attempted = true;
                 self.acquire_rate_limit(tracker.id, tracker.rate_limit_per_min)
                     .await;
-                if let Ok(Some(cookie)) = adapter.login(&client, mirror, &auth).await {
-                    auth.cookie = Some(cookie.clone());
-                    let _ = self.store.save_session_cookie(tracker.id, &cookie).await;
+                match adapter.login(&client, mirror, &auth).await {
+                    Ok(Some(cookie)) => {
+                        auth.cookie = Some(cookie.clone());
+                        let _ = self
+                            .store
+                            .save_session(&tracker, &cookie, None, false)
+                            .await;
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        best_err = TransportError::from_anyhow(&err);
+                        best_mirror = Some(mirror.clone());
+                        break;
+                    }
                 }
             }
 
@@ -987,17 +1049,21 @@ impl SearchEngine {
             if let Err(ref err) = page0_res {
                 let te = TransportError::from_anyhow(err);
                 if te.state == AccessState::SessionExpired
+                    && tracker.cookie_enc.is_none()
                     && !relogin_attempted
                     && auth.username.is_some()
                     && auth.password.is_some()
                 {
                     relogin_attempted = true;
-                    let _ = self.store.clear_session_cookie(tracker.id).await;
+
                     self.acquire_rate_limit(tracker.id, tracker.rate_limit_per_min)
                         .await;
                     if let Ok(Some(new_cookie)) = adapter.login(&client, mirror, &auth).await {
                         auth.cookie = Some(new_cookie.clone());
-                        let _ = self.store.save_session_cookie(tracker.id, &new_cookie).await;
+                        let _ = self
+                            .store
+                            .save_session(&tracker, &new_cookie, None, false)
+                            .await;
                         self.acquire_rate_limit(tracker.id, tracker.rate_limit_per_min)
                             .await;
                         page0_res = adapter
@@ -1013,6 +1079,7 @@ impl SearchEngine {
                     let mut seen_guids: std::collections::HashSet<String> =
                         std::collections::HashSet::new();
                     let mut pages_scanned: u32 = 1;
+                    let mut page_error = None;
 
                     let (mut reached_prev, _) = append_feed_page(
                         page0_items,
@@ -1054,36 +1121,49 @@ impl SearchEngine {
                                         break;
                                     }
                                 }
-                                Err(_) => break,
+                                Err(err) => {
+                                    page_error = Some(TransportError::from_anyhow(&err));
+                                    break;
+                                }
                             }
                         }
                     }
 
-                    let gap_detected =
-                        prev_norm.is_some() && !reached_prev && !collected.is_empty();
+                    let gap_detected = prev_norm.is_some() && !reached_prev;
                     let latency = started.elapsed().as_millis() as u64;
                     let used_gw = auth.used_gateway();
                     if let Some(fresh_cookie) = auth.take_refreshed_cookie() {
                         let fresh_ua = auth.take_refreshed_user_agent();
                         let _ = self
                             .store
-                            .save_session_cookie_with_ua(tracker.id, &fresh_cookie, fresh_ua.as_deref())
+                            .save_session(&tracker, &fresh_cookie, fresh_ua.as_deref(), false)
                             .await;
                     }
-                    self.record_success(tracker.id, latency, mirror).await;
+                    if let Some(err) = &page_error {
+                        self.record_failure(tracker.id, err, Some(mirror)).await;
+                    } else if !gap_detected {
+                        self.record_success(tracker.id, latency, mirror).await;
+                    }
                     let count = collected.len();
                     return FeedCatchupResult {
                         releases: collected,
                         diagnostic: TrackerSearchDiagnostic {
+                            skipped: false,
                             indexer_id: tracker.id,
-                            slug: tracker.slug,
-                            name: tracker.name,
-                            ok: true,
-                            access_state: AccessState::Available,
-                            http_status: Some(200),
+                            slug: tracker.slug.clone(),
+                            name: tracker.name.clone(),
+                            ok: !gap_detected,
+                            access_state: page_error.as_ref().map(|e| e.state).unwrap_or(
+                                if gap_detected {
+                                    AccessState::ParseError
+                                } else {
+                                    AccessState::Available
+                                },
+                            ),
+                            http_status: page_error.as_ref().map_or(Some(200), |e| e.http_status),
                             latency_ms: latency,
                             count,
-                            error: None,
+                            error: page_error.map(|e| e.message),
                             mirror: Some(mirror.clone()),
                             via_gateway: used_gw,
                         },
@@ -1099,7 +1179,7 @@ impl SearchEngine {
                         best_err = te.clone();
                         best_mirror = Some(mirror.clone());
                     }
-                    if te.state == AccessState::RateLimited {
+                    if te.state.needs_manual_attention() || te.state == AccessState::AccessDenied {
                         break;
                     }
                 }
@@ -1112,6 +1192,7 @@ impl SearchEngine {
         FeedCatchupResult {
             releases: Vec::new(),
             diagnostic: TrackerSearchDiagnostic {
+                skipped: false,
                 indexer_id: tracker.id,
                 slug: tracker.slug,
                 name: tracker.name,
@@ -1147,16 +1228,21 @@ impl SearchEngine {
         let auth = self.build_auth_context(&tracker);
 
         let mut last_err = anyhow::anyhow!("No mirrors configured");
-        for mirror in &tracker.mirrors {
+        for mirror in tracker.permitted_mirrors() {
             self.acquire_rate_limit(tracker.id, tracker.rate_limit_per_min)
                 .await;
             match adapter.login(&client, mirror, &auth).await {
                 Ok(Some(cookie)) => {
-                    self.store.save_session_cookie(tracker.id, &cookie).await?;
+                    self.store
+                        .save_session(&tracker, &cookie, None, true)
+                        .await?;
                     self.reset_circuit(tracker.id).await;
                     self.push_log("info", &tracker.slug, format!("Relogin OK via {mirror}"))
                         .await;
                     return Ok(mirror.clone());
+                }
+                Ok(None) if tracker.requires_auth => {
+                    last_err = anyhow::anyhow!("Сессия не подтверждена");
                 }
                 Ok(None) => {
                     self.reset_circuit(tracker.id).await;
@@ -1182,7 +1268,20 @@ impl SearchEngine {
             .get_tracker_by_id(indexer_id)
             .await
             .ok_or_else(|| anyhow::anyhow!("Tracker {indexer_id} not found"))?;
-        ensure_allowed_download_host(target, &tracker.mirrors)?;
+        anyhow::ensure!(tracker.enabled, "Трекер отключён");
+        ensure_allowed_download_host(target, tracker.permitted_mirrors())?;
+        if tracker.has_credentials() && !target.starts_with("magnet:") {
+            let base = url::Url::parse(
+                tracker
+                    .mirrors
+                    .first()
+                    .ok_or_else(|| anyhow::anyhow!("Нет зеркала"))?,
+            )?;
+            anyhow::ensure!(
+                base.origin() == url::Url::parse(target)?.origin(),
+                "Недопустимый источник загрузки"
+            );
+        }
 
         let adapter = {
             let guard = self
@@ -1220,15 +1319,16 @@ impl SearchEngine {
     async fn active_cooldown(&self, tracker_id: u32) -> Option<(AccessState, u64)> {
         let guard = self.circuits.read().await;
         if let Some(st) = guard.get(&tracker_id)
-            && let Some(until) = st.opened_until {
-                let now = Instant::now();
-                if now < until {
-                    return Some((
-                        st.health.access_state,
-                        until.duration_since(now).as_secs().max(1),
-                    ));
-                }
+            && let Some(until) = st.opened_until
+        {
+            let now = Instant::now();
+            if now < until {
+                return Some((
+                    st.health.access_state,
+                    until.duration_since(now).as_secs().max(1),
+                ));
             }
+        }
         None
     }
 
@@ -1256,12 +1356,7 @@ impl SearchEngine {
         st.health.total_requests = st.health.total_requests.saturating_add(1);
     }
 
-    async fn record_failure(
-        &self,
-        tracker_id: u32,
-        err: &TransportError,
-        mirror: Option<&str>,
-    ) {
+    async fn record_failure(&self, tracker_id: u32, err: &TransportError, mirror: Option<&str>) {
         let mut guard = self.circuits.write().await;
         let st = guard.entry(tracker_id).or_insert_with(|| CircuitState {
             health: TrackerHealthSnapshot::default(),
@@ -1312,13 +1407,17 @@ impl SearchEngine {
         let limiter = match limiter {
             Some(l) => l,
             None => {
-                let quota = Quota::per_minute(NonZeroU32::new(rpm_safe).unwrap());
-                let new_lim = Arc::new(RateLimiter::direct(quota));
-                self.limiters
-                    .write()
-                    .await
-                    .insert(tracker_id, (rpm_safe, Arc::clone(&new_lim)));
-                new_lim
+                let mut limits = self.limiters.write().await;
+                if let Some((_, existing)) =
+                    limits.get(&tracker_id).filter(|(rpm, _)| *rpm == rpm_safe)
+                {
+                    Arc::clone(existing)
+                } else {
+                    let quota = Quota::per_minute(NonZeroU32::new(rpm_safe).unwrap());
+                    let new_lim = Arc::new(RateLimiter::direct(quota));
+                    limits.insert(tracker_id, (rpm_safe, Arc::clone(&new_lim)));
+                    new_lim
+                }
             }
         };
         limiter.until_ready().await;
@@ -1382,6 +1481,17 @@ fn append_feed_page(
     (false, added)
 }
 
+pub(crate) fn sort_releases(releases: &mut [TrackerRelease]) {
+    releases.sort_by(|a, b| {
+        b.seeders
+            .unwrap_or_default()
+            .cmp(&a.seeders.unwrap_or_default())
+            .then_with(|| b.size.unwrap_or_default().cmp(&a.size.unwrap_or_default()))
+            .then_with(|| a.indexer_id.cmp(&b.indexer_id))
+            .then_with(|| a.guid.cmp(&b.guid))
+    });
+}
+
 fn apply_limit(outcome: &mut SearchOutcome, limit: usize) {
     if limit > 0 && outcome.releases.len() > limit {
         outcome.releases.truncate(limit);
@@ -1389,18 +1499,23 @@ fn apply_limit(outcome: &mut SearchOutcome, limit: usize) {
 }
 
 fn build_cache_key(req: &SearchRequest) -> String {
-    let mut ids = req.indexer_ids.clone().unwrap_or_default();
-    ids.sort_unstable();
+    let mut ids = req.indexer_ids.clone();
+    if let Some(ids) = &mut ids {
+        ids.sort_unstable();
+        ids.dedup();
+    }
     let mut cats = req.categories.clone();
     cats.sort_unstable();
     cats.dedup();
     format!(
-        "q={}|imdb={}|ids={:?}|cats={:?}|dis={}",
+        "q={:?}|imdb={:?}|ids={:?}|cats={:?}|dis={}|ignore={}|bypass={}",
         req.query.trim().to_ascii_lowercase(),
         req.imdb_id.as_deref().unwrap_or(""),
         ids,
         cats,
-        req.include_disabled
+        req.include_disabled,
+        req.ignore_cooldown,
+        req.bypass_cache
     )
 }
 
@@ -1411,14 +1526,8 @@ mod tests {
     fn test_engine() -> (Arc<SearchEngine>, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("tws_engine_test_{}", uuid::Uuid::new_v4()));
         let store = Arc::new(
-            StateStore::load_or_init(
-                &dir,
-                "unit-test-master-key-1234567890",
-                None,
-                5,
-                Vec::new(),
-            )
-            .unwrap(),
+            StateStore::load_or_init(&dir, "unit-test-master-key-1234567890", None, 5, Vec::new())
+                .unwrap(),
         );
         let history = Arc::new(ReleaseHistoryStore::open(&dir).unwrap());
         let engine = Arc::new(SearchEngine::new(
@@ -1486,7 +1595,9 @@ mod tests {
         let err = TransportError::new(AccessState::RateLimited, "HTTP 429")
             .with_status(429)
             .with_retry_after(45);
-        engine.record_failure(1, &err, Some("https://rutor.info")).await;
+        engine
+            .record_failure(1, &err, Some("https://rutor.info"))
+            .await;
 
         let tracker = engine.store.get_tracker_by_id(1).await.unwrap();
         let health = engine.health_for(&tracker).await;
@@ -1509,7 +1620,9 @@ mod tests {
         let err = TransportError::new(AccessState::RateLimited, "HTTP 429")
             .with_status(429)
             .with_retry_after(60);
-        engine.record_failure(1, &err, Some("https://rutor.info")).await;
+        engine
+            .record_failure(1, &err, Some("https://rutor.info"))
+            .await;
 
         let outcome = engine
             .search(SearchRequest {
@@ -1526,12 +1639,18 @@ mod tests {
 
         assert_eq!(outcome.diagnostics.len(), 1);
         assert!(!outcome.diagnostics[0].ok);
-        assert_eq!(outcome.diagnostics[0].access_state, AccessState::RateLimited);
-        assert!(outcome.diagnostics[0]
-            .error
-            .as_deref()
-            .unwrap_or("")
-            .contains("Rate limited"));
+        assert!(outcome.partial && outcome.diagnostics[0].skipped);
+        assert_eq!(
+            outcome.diagnostics[0].access_state,
+            AccessState::RateLimited
+        );
+        assert!(
+            outcome.diagnostics[0]
+                .error
+                .as_deref()
+                .unwrap_or("")
+                .contains("Rate limited")
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1552,7 +1671,10 @@ mod tests {
         same_diff_order_and_limit.categories = vec![2000, 5000, 5000];
         same_diff_order_and_limit.indexer_ids = Some(vec![1, 2]);
         same_diff_order_and_limit.limit = 200;
-        assert_eq!(build_cache_key(&base), build_cache_key(&same_diff_order_and_limit));
+        assert_eq!(
+            build_cache_key(&base),
+            build_cache_key(&same_diff_order_and_limit)
+        );
 
         let mut diff_cat = base.clone();
         diff_cat.categories = vec![5070];

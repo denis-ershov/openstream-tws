@@ -128,10 +128,7 @@ impl TrackerFeedEngine {
                 if force_all {
                     return true;
                 }
-                let eff_interval = t
-                    .feed_interval_secs
-                    .unwrap_or(self.interval_secs)
-                    .max(60);
+                let eff_interval = t.feed_interval_secs.unwrap_or(self.interval_secs).max(60);
                 let Some(cp) = existing_cps.get(&t.id) else {
                     return true;
                 };
@@ -173,7 +170,12 @@ impl TrackerFeedEngine {
                 .poll_tracker_latest_catchup(
                     tracker,
                     prev_top,
-                    MAX_CATCHUP_PAGES,
+                    existing_cps
+                        .get(&tid)
+                        .filter(|cp| cp.gap_detected)
+                        .map_or(MAX_CATCHUP_PAGES, |cp| {
+                            MAX_CATCHUP_PAGES + cp.pages_scanned as usize
+                        }),
                     PER_PAGE_FEED_LIMIT,
                 )
                 .await;
@@ -182,15 +184,25 @@ impl TrackerFeedEngine {
             let top_guid = catchup.releases.first().map(|r| r.guid.clone());
             let fetched_n = catchup.releases.len();
 
-            if catchup.diagnostic.ok {
+            if catchup.diagnostic.ok || catchup.gap_detected {
+                let gap_error = catchup.gap_detected.then(|| {
+                    catchup
+                        .diagnostic
+                        .error
+                        .clone()
+                        .unwrap_or_else(|| "Не достигнута предыдущая граница ленты".to_string())
+                });
+                if let Some(msg) = &gap_error {
+                    errors.push(format!("{name}: {msg}"));
+                }
                 let cp = FeedCheckpoint {
                     tracker_id: tid,
                     slug: slug.clone(),
                     last_run_at: Some(run_ts.clone()),
-                    last_ok_at: Some(run_ts),
-                    last_top_guid: top_guid,
+                    last_ok_at: (!catchup.gap_detected).then_some(run_ts),
+                    last_top_guid: top_guid.filter(|_| !catchup.gap_detected),
                     last_fetched: fetched_n,
-                    last_error: None,
+                    last_error: gap_error,
                     pages_scanned: catchup.pages_scanned,
                     gap_detected: catchup.gap_detected,
                 };
@@ -199,15 +211,11 @@ impl TrackerFeedEngine {
                 // releases + release_events + webhook_deliveries + feed_checkpoints в ОДНОМ commit!
                 match self
                     .history
-                    .ingest_feed_batch_atomic_async(
-                        catchup.releases,
-                        active_webhooks.clone(),
-                        cp,
-                    )
+                    .ingest_feed_batch_atomic_async(catchup.releases, active_webhooks.clone(), cp)
                     .await
                 {
                     Ok(emitted) => {
-                        ok_count += 1;
+                        ok_count += usize::from(!catchup.gap_detected);
                         total_fetched += fetched_n;
                         if !emitted.is_empty() {
                             self.webhooks.wake();
@@ -246,7 +254,7 @@ impl TrackerFeedEngine {
                     last_fetched: 0,
                     last_error: Some(err_text),
                     pages_scanned: catchup.pages_scanned,
-                    gap_detected: false,
+                    gap_detected: existing_cps.get(&tid).is_some_and(|cp| cp.gap_detected),
                 };
                 let hist = Arc::clone(&self.history);
                 let _ = tokio::task::spawn_blocking(move || {
@@ -280,7 +288,11 @@ impl TrackerFeedEngine {
             st.clone()
         };
 
-        let log_level = if summary_error.is_some() { "warn" } else { "info" };
+        let log_level = if summary_error.is_some() {
+            "warn"
+        } else {
+            "info"
+        };
         self.engine
             .push_log(
                 log_level,

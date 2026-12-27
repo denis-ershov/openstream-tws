@@ -15,30 +15,30 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use reqwest::header::{
-    HeaderMap, HeaderValue, ACCEPT, ACCEPT_LANGUAGE, CONTENT_TYPE, COOKIE, LOCATION, SET_COOKIE,
+    ACCEPT, ACCEPT_LANGUAGE, CONTENT_TYPE, COOKIE, HeaderMap, HeaderValue, LOCATION, SET_COOKIE,
     USER_AGENT,
 };
 use reqwest::{Client, Response};
 
-use crate::encoding::{decode_html, encode_form_body, TrackerEncoding};
+use crate::encoding::{TrackerEncoding, decode_html, encode_form_body};
 use crate::models::{
     DownloadArtifact, SearchRequest, TrackerCapabilities, TrackerConfig, TrackerRelease,
 };
 use crate::security::is_forbidden_host;
 use crate::trackers::declarative::{DeclarativeAdapter, DeclarativeTrackerSpec};
 use crate::transport::{
+    AccessState, GatewayMethod, MAX_HTML_BYTES, MAX_TORRENT_BYTES, TransportError,
     classify_html_body, classify_http_response, read_body_limited, read_body_prefix,
-    send_via_gateway, validate_bencode_torrent, AccessState, GatewayMethod, TransportError,
-    MAX_HTML_BYTES, MAX_TORRENT_BYTES,
+    send_via_gateway, validate_bencode_torrent,
 };
 
-pub const DEFAULT_UA: &str =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+pub const DEFAULT_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 const ERROR_SNIPPET_MAX_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct TrackerAuthContext {
+    pub(crate) deadline: Option<std::time::Instant>,
     pub username: Option<String>,
     pub password: Option<String>,
     pub cookie: Option<String>,
@@ -70,6 +70,7 @@ impl TrackerAuthContext {
         gateway_token: Option<String>,
     ) -> Self {
         Self {
+            deadline: None,
             username,
             password,
             cookie,
@@ -303,6 +304,63 @@ fn should_fallback_to_gateway(err: &anyhow::Error) -> bool {
     )
 }
 
+async fn checked_fallback(
+    gateway: &str,
+    method: GatewayMethod,
+    url: &str,
+    cfg: &TrackerConfig,
+    auth: &TrackerAuthContext,
+    mut direct: TransportError,
+) -> anyhow::Result<String> {
+    let remaining = auth.deadline.map(|d| {
+        d.saturating_duration_since(std::time::Instant::now())
+            .saturating_sub(std::time::Duration::from_millis(100))
+    });
+    let budget = remaining.map_or(cfg.timeout_secs, |r| r.as_secs().min(cfg.timeout_secs));
+    if budget < 5 && remaining.is_some() {
+        direct
+            .message
+            .push_str(" · недостаточно времени для проверки шлюза");
+        return Err(direct.into());
+    }
+    let request = send_via_gateway(
+        gateway,
+        auth.gateway_token.as_deref(),
+        method,
+        url,
+        auth.cookie.as_deref(),
+        budget,
+    );
+    let response = if let Some(left) = remaining {
+        tokio::time::timeout(left, request)
+            .await
+            .unwrap_or_else(|_| {
+                Err(TransportError::new(
+                    AccessState::NetworkError,
+                    "Истёк срок проверки шлюза",
+                ))
+            })
+    } else {
+        request.await
+    };
+    let failure = match response {
+        Ok(gw) => match validate_gateway_html(gw, cfg, auth) {
+            Ok(html) => return Ok(html),
+            Err(err) => TransportError::from_anyhow(&err),
+        },
+        Err(err) => err,
+    };
+    direct
+        .message
+        .push_str(&format!(" · шлюз: {}", failure.message));
+    if failure.state == AccessState::RateLimited {
+        direct.state = failure.state;
+        direct.retry_after_secs = failure.retry_after_secs;
+        direct.http_status = failure.http_status;
+    }
+    Err(direct.into())
+}
+
 fn validate_gateway_html(
     gw: crate::transport::GatewayHttpResponse,
     cfg: &TrackerConfig,
@@ -344,16 +402,15 @@ pub async fn transport_get_html(
             if let Some(ref gw_url) = auth.gateway_url
                 && should_fallback_to_gateway(&err)
             {
-                let gw_resp = send_via_gateway(
+                return checked_fallback(
                     gw_url,
-                    auth.gateway_token.as_deref(),
                     GatewayMethod::Get,
                     url,
-                    auth.cookie.as_deref(),
-                    cfg.timeout_secs,
+                    cfg,
+                    auth,
+                    TransportError::from_anyhow(&err),
                 )
-                .await?;
-                return validate_gateway_html(gw_resp, cfg, auth);
+                .await;
             }
             Err(err)
         }
@@ -394,16 +451,15 @@ pub async fn transport_post_form_html(
             if let Some(ref gw_url) = auth.gateway_url
                 && should_fallback_to_gateway(&err)
             {
-                let gw_resp = send_via_gateway(
+                return checked_fallback(
                     gw_url,
-                    auth.gateway_token.as_deref(),
                     GatewayMethod::PostForm(body),
                     url,
-                    auth.cookie.as_deref(),
-                    cfg.timeout_secs,
+                    cfg,
+                    auth,
+                    TransportError::from_anyhow(&err),
                 )
-                .await?;
-                return validate_gateway_html(gw_resp, cfg, auth);
+                .await;
             }
             Err(err)
         }
@@ -430,12 +486,42 @@ pub fn auth_headers(auth: &TrackerAuthContext) -> HeaderMap {
         ACCEPT_LANGUAGE,
         HeaderValue::from_static("ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7"),
     );
-    if let Some(cookie) = auth.cookie.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    if let Some(cookie) = auth
+        .cookie
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         && let Ok(val) = HeaderValue::from_str(cookie)
     {
         headers.insert(COOKIE, val);
     }
     headers
+}
+
+async fn checked_login_response(
+    resp: reqwest::Response,
+    slug: &str,
+    encoding: TrackerEncoding,
+) -> anyhow::Result<(Option<String>, String)> {
+    let status = resp.status();
+    let headers = resp.headers().clone();
+    let bytes = read_body_limited(resp, MAX_HTML_BYTES).await?;
+    let html = decode_html(&bytes, encoding);
+    if !status.is_success() {
+        return Err(classify_http_response(slug, status, &headers, &html).into());
+    }
+    if let Some(err) = classify_html_body(slug, slug, &html, true) {
+        return Err(err.into());
+    }
+    let cookie = extract_set_cookies(&headers);
+    if cookie.is_none() {
+        return Err(TransportError::new(
+            AccessState::AuthenticationRequired,
+            "Сервер не подтвердил вход",
+        )
+        .into());
+    }
+    Ok((cookie, html))
 }
 
 pub fn extract_set_cookies(headers: &HeaderMap) -> Option<String> {
@@ -525,12 +611,13 @@ pub async fn default_download(
 
     // Если редирект был остановлен политикой из-за Location: magnet:...
     if resp.status().is_redirection()
-        && let Some(loc) = resp.headers().get(LOCATION).and_then(|v| v.to_str().ok()) {
-            let trimmed = loc.trim();
-            if trimmed.starts_with("magnet:") {
-                return Ok(DownloadArtifact::Magnet(trimmed.to_string()));
-            }
+        && let Some(loc) = resp.headers().get(LOCATION).and_then(|v| v.to_str().ok())
+    {
+        let trimmed = loc.trim();
+        if trimmed.starts_with("magnet:") {
+            return Ok(DownloadArtifact::Magnet(trimmed.to_string()));
         }
+    }
 
     if !resp.status().is_success() {
         let status = resp.status();
@@ -572,9 +659,8 @@ pub fn extract_magnet_from_text(text: &str) -> Option<String> {
 
 pub fn extract_info_hash(text: &str) -> Option<String> {
     static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let re = RE.get_or_init(|| {
-        regex::Regex::new(r"(?i)(?:btih:|hash[^a-f0-9]*)([a-f0-9]{40})").unwrap()
-    });
+    let re = RE
+        .get_or_init(|| regex::Regex::new(r"(?i)(?:btih:|hash[^a-f0-9]*)([a-f0-9]{40})").unwrap());
     if let Some(caps) = re.captures(text) {
         return Some(caps[1].to_ascii_lowercase());
     }
@@ -597,7 +683,8 @@ pub fn parse_size_bytes(raw: &str) -> Option<u64> {
 
     static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let re = RE.get_or_init(|| {
-        regex::Regex::new(r"(\d+(?:\.\d+)?)\s*(tib|tb|тб|gib|gb|гб|mib|mb|мб|kib|kb|кб|b|б)").unwrap()
+        regex::Regex::new(r"(\d+(?:\.\d+)?)\s*(tib|tb|тб|gib|gb|гб|mib|mb|мб|kib|kb|кб|b|б)")
+            .unwrap()
     });
     let caps = re.captures(&normalized)?;
     let num: f64 = caps[1].parse().ok()?;
@@ -624,11 +711,7 @@ pub fn infer_video_categories(title: &str) -> Vec<u32> {
         || regex::Regex::new(r"(?i)\b(?:s\d{1,2}e\d{1,3}|\d{1,2}x\d{1,3}|s\d{1,2})\b")
             .map(|r| r.is_match(&lower))
             .unwrap_or(false);
-    if is_tv {
-        vec![5000]
-    } else {
-        vec![2000]
-    }
+    if is_tv { vec![5000] } else { vec![2000] }
 }
 
 #[cfg(test)]
@@ -637,8 +720,14 @@ mod tests {
 
     #[test]
     fn parses_ru_and_en_sizes() {
-        assert_eq!(parse_size_bytes("9.1\u{00a0}GB"), Some((9.1 * 1073741824.0) as u64));
-        assert_eq!(parse_size_bytes("16,8 ГБ"), Some((16.8 * 1073741824.0) as u64));
+        assert_eq!(
+            parse_size_bytes("9.1\u{00a0}GB"),
+            Some((9.1 * 1073741824.0) as u64)
+        );
+        assert_eq!(
+            parse_size_bytes("16,8 ГБ"),
+            Some((16.8 * 1073741824.0) as u64)
+        );
         assert_eq!(parse_size_bytes("5368709120"), Some(5368709120));
     }
 
@@ -646,13 +735,17 @@ mod tests {
     fn validates_download_hosts_against_mirrors() {
         let mirrors = vec!["https://rutor.info".to_string()];
         assert!(ensure_allowed_download_host("https://rutor.info/download/123", &mirrors).is_ok());
-        assert!(ensure_allowed_download_host("https://evil.example/download/123", &mirrors).is_err());
+        assert!(
+            ensure_allowed_download_host("https://evil.example/download/123", &mirrors).is_err()
+        );
         assert!(ensure_allowed_download_host("http://127.0.0.1/download/123", &mirrors).is_err());
-        assert!(ensure_allowed_download_host(
-            "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
-            &mirrors
-        )
-        .is_ok());
+        assert!(
+            ensure_allowed_download_host(
+                "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+                &mirrors
+            )
+            .is_ok()
+        );
     }
 
     #[tokio::test]
@@ -686,7 +779,10 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
 
-        let cfg = crate::storage::default_trackers(10).into_iter().next().unwrap();
+        let cfg = crate::storage::default_trackers(10)
+            .into_iter()
+            .next()
+            .unwrap();
         let auth = TrackerAuthContext::new(
             None,
             None,

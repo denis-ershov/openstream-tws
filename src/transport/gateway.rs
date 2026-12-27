@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use chrono::Utc;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
+use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -70,9 +70,7 @@ fn is_forbidden_gateway_ip(ip: IpAddr) -> bool {
                     || mapped.is_broadcast()
                     || mapped.is_multicast();
             }
-            v6.is_unspecified()
-                || v6.is_multicast()
-                || ((v6.segments()[0] & 0xffc0) == 0xfe80)
+            v6.is_unspecified() || v6.is_multicast() || ((v6.segments()[0] & 0xffc0) == 0xfe80)
         }
     }
 }
@@ -86,17 +84,18 @@ impl Resolve for GatewayDnsResolver {
                 return Err(Box::new(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,
                     format!("Gateway SSRF blocked: forbidden metadata host '{host}'"),
-                )) as Box<dyn std::error::Error + Send + Sync>);
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
             }
 
-            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
-                .await?
-                .collect();
+            let addrs: Vec<SocketAddr> =
+                tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
             if addrs.is_empty() {
                 return Err(Box::new(std::io::Error::new(
                     std::io::ErrorKind::AddrNotAvailable,
                     format!("Gateway DNS returned no addresses for '{host}'"),
-                )) as Box<dyn std::error::Error + Send + Sync>);
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
             }
 
             for addr in &addrs {
@@ -107,7 +106,8 @@ impl Resolve for GatewayDnsResolver {
                             "Gateway SSRF blocked: host '{host}' resolved to link-local/metadata IP {}",
                             addr.ip()
                         ),
-                    )) as Box<dyn std::error::Error + Send + Sync>);
+                    ))
+                        as Box<dyn std::error::Error + Send + Sync>);
                 }
             }
 
@@ -143,8 +143,7 @@ struct GatewayEnvelopeRequest {
 struct GatewayResponseEnvelope {
     #[serde(default)]
     status: Option<serde_json::Value>,
-    #[serde(default)]
-    message: Option<String>,
+
     #[serde(default)]
     solution: Option<GatewaySolution>,
     #[serde(default)]
@@ -405,12 +404,10 @@ pub async fn send_via_gateway(
         }
     }
 
-    let resp = req.send().await.map_err(|e| {
-        TransportError::new(
-            AccessState::NetworkError,
-            format!("External gateway request failed: {e}"),
-        )
-    })?;
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| TransportError::from_reqwest(&e))?;
 
     let gw_http_status = resp.status();
     let gw_headers = resp.headers().clone();
@@ -427,39 +424,49 @@ pub async fn send_via_gateway(
     let raw_text = String::from_utf8_lossy(&raw_bytes).to_string();
 
     if !gw_http_status.is_success() {
-        let detail = serde_json::from_str::<GatewayResponseEnvelope>(&raw_text)
-            .ok()
-            .and_then(|env| env.message)
-            .unwrap_or_else(|| raw_text.chars().take(240).collect());
         return Err(TransportError::new(
             AccessState::NetworkError,
-            format!("External gateway HTTP {}: {detail}", gw_http_status.as_u16()),
+            format!("HTTP {} от шлюза", gw_http_status.as_u16()),
         )
         .with_status(gw_http_status.as_u16()));
     }
 
+    parse_gateway(&raw_text, gw_http_status, gw_headers, target_url)
+}
+
+fn parse_gateway(
+    raw_text: &str,
+    gw_http_status: StatusCode,
+    gw_headers: HeaderMap,
+    target_url: &str,
+) -> Result<GatewayHttpResponse, TransportError> {
+    let malformed = || TransportError::new(AccessState::ParseError, "Некорректный ответ шлюза");
+    let checked_status = |code: Option<u16>| {
+        code.filter(|c| (200..=599).contains(c))
+            .and_then(|c| StatusCode::from_u16(c).ok())
+            .ok_or_else(malformed)
+    };
     // Пробуем разобрать стандартный JSON-конверт внешнего шлюза
-    if let Ok(env) = serde_json::from_str::<GatewayResponseEnvelope>(&raw_text) {
+    if let Ok(env) = serde_json::from_str::<GatewayResponseEnvelope>(raw_text) {
         if let Some(serde_json::Value::String(st)) = &env.status
             && st.eq_ignore_ascii_case("error")
         {
-            let msg = env
-                .message
-                .unwrap_or_else(|| "External gateway returned error status".to_string());
             return Err(TransportError::new(
                 AccessState::NetworkError,
-                format!("External gateway error: {msg}"),
+                "Шлюз сообщил об ошибке",
             ));
         }
-
-        // Вариант 1: конверт с полем `solution` (FlareSolverr v3 / Byparr / OpenStream Gateway)
         if let Some(sol) = env.solution {
-            let code = sol.status.unwrap_or(200);
-            let status = StatusCode::from_u16(code).unwrap_or(StatusCode::OK);
+            if env.status.as_ref().and_then(|v| v.as_str()) != Some("ok") {
+                return Err(malformed());
+            }
+            let status = checked_status(sol.status)?;
             let body = sol.response.or(sol.body).unwrap_or_default();
+            if status.is_success() && body.trim().is_empty() {
+                return Err(malformed());
+            }
             let headers = map_to_header_map(sol.headers);
-            let (cookies, cookie_items) =
-                extract_cookies_checked(sol.cookies.as_ref(), target_url);
+            let (cookies, cookie_items) = extract_cookies_checked(sol.cookies.as_ref(), target_url);
             return Ok(GatewayHttpResponse {
                 status,
                 headers,
@@ -476,12 +483,13 @@ pub async fn send_via_gateway(
                 .status
                 .as_ref()
                 .and_then(|v| v.as_u64())
-                .and_then(|n| u16::try_from(n).ok())
-                .unwrap_or(200);
-            let status = StatusCode::from_u16(code).unwrap_or(StatusCode::OK);
+                .and_then(|n| u16::try_from(n).ok());
+            let status = checked_status(code)?;
+            if status.is_success() && body.trim().is_empty() {
+                return Err(malformed());
+            }
             let headers = map_to_header_map(env.headers);
-            let (cookies, cookie_items) =
-                extract_cookies_checked(env.cookies.as_ref(), target_url);
+            let (cookies, cookie_items) = extract_cookies_checked(env.cookies.as_ref(), target_url);
             return Ok(GatewayHttpResponse {
                 status,
                 headers,
@@ -493,11 +501,19 @@ pub async fn send_via_gateway(
         }
     }
 
+    if !raw_text.trim_start().starts_with('<')
+        || gw_headers
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|s| s.contains("json"))
+    {
+        return Err(malformed());
+    }
     // Вариант 3: шлюз вернул сырой HTML напрямую
     Ok(GatewayHttpResponse {
         status: gw_http_status,
         headers: gw_headers,
-        body: raw_text,
+        body: raw_text.to_owned(),
         cookies: None,
         cookie_items: Vec::new(),
         user_agent: None,
@@ -507,10 +523,34 @@ pub async fn send_via_gateway(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::Router;
     use axum::extract::Json;
     use axum::http::HeaderMap as AxumHeaders;
     use axum::routing::post;
-    use axum::Router;
+
+    #[test]
+    fn invalid_envelopes_never_become_success() {
+        let parse =
+            |raw| parse_gateway(raw, StatusCode::OK, HeaderMap::new(), "https://example.org");
+        for raw in [
+            "",
+            "{}",
+            "bad json",
+            r#"{"status":"ok","solution":{}}"#,
+            r#"{"status":999,"body":"invalid"}"#,
+            r#"{"status":"ok","solution":{"status":200}}"#,
+        ] {
+            assert_eq!(parse(raw).unwrap_err().state, AccessState::ParseError);
+        }
+        let err = parse(r#"{"status":"error","message":"private"}"#).unwrap_err();
+        assert!(!err.message.contains("private"));
+        assert_eq!(
+            parse(r#"{"status":403,"body":"forbidden"}"#)
+                .unwrap()
+                .status,
+            StatusCode::FORBIDDEN
+        );
+    }
 
     #[tokio::test]
     async fn flaresolverr_v3_contract_filters_expired_and_foreign_cookies_and_captures_ua() {
@@ -571,7 +611,10 @@ mod tests {
         .unwrap();
 
         assert_eq!(res.status, StatusCode::OK);
-        assert!(res.body.contains("ok:request.get:https://example.org/search"));
+        assert!(
+            res.body
+                .contains("ok:request.get:https://example.org/search")
+        );
         // Просроченная и чужая cookie отфильтрованы!
         assert_eq!(
             res.cookies.as_deref(),
@@ -593,9 +636,11 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(post_res
-            .body
-            .contains("ok:request.post:https://example.org/tracker.php:nm=dune&o=1"));
+        assert!(
+            post_res
+                .body
+                .contains("ok:request.post:https://example.org/tracker.php:nm=dune&o=1")
+        );
 
         server.abort();
     }

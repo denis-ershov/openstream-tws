@@ -58,7 +58,9 @@ impl IpNet {
                 if self.prefix == 0 {
                     return true;
                 }
-                let mask = u32::MAX.checked_shl(32 - u32::from(self.prefix)).unwrap_or(0);
+                let mask = u32::MAX
+                    .checked_shl(32 - u32::from(self.prefix))
+                    .unwrap_or(0);
                 (u32::from(net) & mask) == (u32::from(ip) & mask)
             }
             (IpAddr::V6(net), IpAddr::V6(ip)) => {
@@ -99,9 +101,10 @@ impl LoginRateLimiter {
         let guard = self.buckets.read().await;
         if let Some(bucket) = guard.get(ip)
             && let Some(until) = bucket.locked_until
-                && until > now {
-                    return Some(until.duration_since(now).as_secs().max(1));
-                }
+            && until > now
+        {
+            return Some(until.duration_since(now).as_secs().max(1));
+        }
         None
     }
 
@@ -148,7 +151,11 @@ pub fn constant_time_secret_eq(a: &str, b: &str) -> bool {
 }
 
 /// Извлечение клиентского IP с учётом доверия к прокси (`peer_ip` проверяется через `config.is_trusted_proxy_peer`).
-pub fn extract_client_ip(headers: &HeaderMap, peer_ip: Option<IpAddr>, config: &AppConfig) -> String {
+pub fn extract_client_ip(
+    headers: &HeaderMap,
+    peer_ip: Option<IpAddr>,
+    config: &AppConfig,
+) -> String {
     let trust_forwarded = peer_ip
         .map(|ip| config.is_trusted_proxy_peer(ip))
         .unwrap_or(config.trust_proxy);
@@ -170,7 +177,11 @@ pub fn extract_client_ip(headers: &HeaderMap, peer_ip: Option<IpAddr>, config: &
                 .map(str::trim)
                 .filter_map(|s| s.parse::<IpAddr>().ok())
                 .collect();
-            if let Some(client) = ips.iter().rev().find(|ip| !config.is_trusted_proxy_peer(**ip)) {
+            if let Some(client) = ips
+                .iter()
+                .rev()
+                .find(|ip| !config.is_trusted_proxy_peer(**ip))
+            {
                 return client.to_string();
             }
             if let Some(first) = ips.first() {
@@ -234,7 +245,9 @@ pub fn validate_proxy_url(raw: &str) -> anyhow::Result<String> {
     let parsed = Url::parse(trimmed).map_err(|_| anyhow::anyhow!("Некорректный URL прокси"))?;
     match parsed.scheme() {
         "http" | "https" | "socks5" | "socks5h" => {}
-        s => anyhow::bail!("Недопустимая схема прокси '{s}' (разрешены http, https, socks5, socks5h)"),
+        s => anyhow::bail!(
+            "Недопустимая схема прокси '{s}' (разрешены http, https, socks5, socks5h)"
+        ),
     }
     let Some(host) = parsed.host_str() else {
         anyhow::bail!("В URL прокси отсутствует хост");
@@ -268,9 +281,7 @@ pub fn validate_gateway_url(raw: &str) -> anyhow::Result<String> {
         .map_err(|_| anyhow::anyhow!("Некорректный URL внешнего шлюза: {trimmed}"))?;
     match parsed.scheme() {
         "http" | "https" => {}
-        s => anyhow::bail!(
-            "Недопустимая схема внешнего шлюза '{s}' (разрешены только http/https)"
-        ),
+        s => anyhow::bail!("Недопустимая схема внешнего шлюза '{s}' (разрешены только http/https)"),
     }
     let Some(host) = parsed.host_str() else {
         anyhow::bail!("В URL внешнего шлюза отсутствует хост");
@@ -434,7 +445,11 @@ pub async fn security_headers_middleware(req: Request<axum::body::Body>, next: N
             "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
         ),
     );
-    if path.starts_with("/api/") || path.starts_with("/torznab/") {
+    if path.starts_with("/api/")
+        || path.starts_with("/torznab/")
+        || path.ends_with("/download")
+        || path == "/mcp"
+    {
         headers.insert(
             CACHE_CONTROL,
             HeaderValue::from_static("no-store, no-cache, must-revalidate"),
@@ -491,11 +506,17 @@ mod tests {
 
         // Публичный клиент напрямую — XFF игнорируется
         let peer_pub: IpAddr = "203.0.113.5".parse().unwrap();
-        assert_eq!(extract_client_ip(&headers, Some(peer_pub), &cfg), "203.0.113.5");
+        assert_eq!(
+            extract_client_ip(&headers, Some(peer_pub), &cfg),
+            "203.0.113.5"
+        );
 
         // Запрос пришёл от доверенного прокси — берём XFF
         let peer_proxy: IpAddr = "172.18.0.10".parse().unwrap();
-        assert_eq!(extract_client_ip(&headers, Some(peer_proxy), &cfg), "1.2.3.4");
+        assert_eq!(
+            extract_client_ip(&headers, Some(peer_proxy), &cfg),
+            "1.2.3.4"
+        );
     }
 
     #[tokio::test]

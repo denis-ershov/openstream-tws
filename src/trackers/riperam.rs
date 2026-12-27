@@ -1,12 +1,12 @@
-use reqwest::header::CONTENT_TYPE;
 use reqwest::Client;
+use reqwest::header::CONTENT_TYPE;
 use scraper::{Html, Selector};
 
-use crate::encoding::{encode_form_body, encode_query_component, TrackerEncoding};
+use crate::encoding::{TrackerEncoding, encode_form_body, encode_query_component};
 use crate::models::{SearchRequest, TrackerConfig, TrackerRelease};
 use crate::trackers::{
-    extract_set_cookies, infer_video_categories, parse_size_bytes, parse_u32, resolve_url,
-    transport_get_html, BoxFuture, TrackerAdapter, TrackerAuthContext,
+    BoxFuture, TrackerAdapter, TrackerAuthContext, infer_video_categories, parse_size_bytes,
+    parse_u32, resolve_url, transport_get_html,
 };
 use crate::transport::{AccessState, TransportError};
 
@@ -24,7 +24,8 @@ impl TrackerAdapter for RiperAmAdapter {
         auth: &'a TrackerAuthContext,
     ) -> BoxFuture<'a, anyhow::Result<Option<String>>> {
         Box::pin(async move {
-            let (Some(user), Some(pass)) = (auth.username.as_deref(), auth.password.as_deref()) else {
+            let (Some(user), Some(pass)) = (auth.username.as_deref(), auth.password.as_deref())
+            else {
                 return Err(TransportError::new(
                     AccessState::AuthenticationRequired,
                     "RiperAM requires username/password or cookie",
@@ -48,7 +49,9 @@ impl TrackerAdapter for RiperAmAdapter {
                 .send()
                 .await
                 .map_err(|e| TransportError::from_reqwest(&e))?;
-            Ok(extract_set_cookies(resp.headers()))
+            let (cookie, _) =
+                super::checked_login_response(resp, self.slug(), TrackerEncoding::Utf8).await?;
+            Ok(cookie)
         })
     }
 
@@ -98,7 +101,11 @@ impl TrackerAdapter for RiperAmAdapter {
     }
 }
 
-pub fn parse_riperam_html(html_text: &str, base_url: &str, cfg: &TrackerConfig) -> Vec<TrackerRelease> {
+pub fn parse_riperam_html(
+    html_text: &str,
+    base_url: &str,
+    cfg: &TrackerConfig,
+) -> Vec<TrackerRelease> {
     let doc = Html::parse_document(html_text);
     let row_sel = Selector::parse("li.row").unwrap();
     let title_sel = Selector::parse("a.topictitle").unwrap();
@@ -119,10 +126,7 @@ pub fn parse_riperam_html(html_text: &str, base_url: &str, cfg: &TrackerConfig) 
             continue;
         }
         let guid = resolve_url(base_url, title_el.value().attr("href").unwrap_or_default());
-        let download_target = dl_el
-            .value()
-            .attr("href")
-            .map(|h| resolve_url(base_url, h));
+        let download_target = dl_el.value().attr("href").map(|h| resolve_url(base_url, h));
         let size = row
             .select(&dt_sel)
             .next()
@@ -171,7 +175,10 @@ mod tests {
             <span class="seed">73</span>
           </li>
         </ul>"#;
-        let cfg = default_trackers(12).into_iter().find(|t| t.slug == "riperam").unwrap();
+        let cfg = default_trackers(12)
+            .into_iter()
+            .find(|t| t.slug == "riperam")
+            .unwrap();
         let items = parse_riperam_html(html, "https://riperam.org", &cfg);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].guid, "https://riperam.org/viewtopic.php?t=40123");

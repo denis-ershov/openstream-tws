@@ -1,17 +1,17 @@
-use reqwest::header::CONTENT_TYPE;
 use reqwest::Client;
+use reqwest::header::CONTENT_TYPE;
 use scraper::{Html, Selector};
 
-use crate::encoding::{decode_html, encode_form_body, TrackerEncoding};
+use crate::encoding::{TrackerEncoding, decode_html, encode_form_body};
 use crate::models::{DownloadArtifact, SearchRequest, TrackerConfig, TrackerRelease};
 use crate::trackers::{
-    auth_headers, default_download, extract_magnet_from_text, extract_set_cookies,
-    infer_video_categories, parse_size_bytes, parse_u32, resolve_url, transport_get_html,
-    transport_post_form_html, BoxFuture, TrackerAdapter, TrackerAuthContext,
+    BoxFuture, TrackerAdapter, TrackerAuthContext, auth_headers, default_download,
+    extract_magnet_from_text, infer_video_categories, parse_size_bytes, parse_u32, resolve_url,
+    transport_get_html, transport_post_form_html,
 };
 use crate::transport::{
-    classify_http_response, read_body_limited, validate_bencode_torrent, AccessState,
-    TransportError, MAX_TORRENT_BYTES,
+    AccessState, MAX_TORRENT_BYTES, TransportError, classify_http_response, read_body_limited,
+    validate_bencode_torrent,
 };
 
 pub struct SelezenAdapter;
@@ -28,7 +28,8 @@ impl TrackerAdapter for SelezenAdapter {
         auth: &'a TrackerAuthContext,
     ) -> BoxFuture<'a, anyhow::Result<Option<String>>> {
         Box::pin(async move {
-            let (Some(user), Some(pass)) = (auth.username.as_deref(), auth.password.as_deref()) else {
+            let (Some(user), Some(pass)) = (auth.username.as_deref(), auth.password.as_deref())
+            else {
                 return Err(TransportError::new(
                     AccessState::AuthenticationRequired,
                     "seleZen requires username/password or cookie",
@@ -51,7 +52,9 @@ impl TrackerAdapter for SelezenAdapter {
                 .send()
                 .await
                 .map_err(|e| TransportError::from_reqwest(&e))?;
-            Ok(extract_set_cookies(resp.headers()))
+            let (cookie, _) =
+                super::checked_login_response(resp, self.slug(), TrackerEncoding::Utf8).await?;
+            Ok(cookie)
         })
     }
 
@@ -181,7 +184,11 @@ impl TrackerAdapter for SelezenAdapter {
     }
 }
 
-pub fn parse_selezen_html(html_text: &str, base_url: &str, cfg: &TrackerConfig) -> Vec<TrackerRelease> {
+pub fn parse_selezen_html(
+    html_text: &str,
+    base_url: &str,
+    cfg: &TrackerConfig,
+) -> Vec<TrackerRelease> {
     let doc = Html::parse_document(html_text);
     let card_sel = Selector::parse("div.card").unwrap();
     let h4_sel = Selector::parse("h4").unwrap();
@@ -260,7 +267,10 @@ mod tests {
           <a href="#"><span class="bx-download"></span> 68.4 GB</a>
           <a href="#"><i class="bx-chevrons-up"></i> 145</a>
         </div>"##;
-        let cfg = default_trackers(12).into_iter().find(|t| t.slug == "selezen").unwrap();
+        let cfg = default_trackers(12)
+            .into_iter()
+            .find(|t| t.slug == "selezen")
+            .unwrap();
         let items = parse_selezen_html(html, "https://use.selezen.club", &cfg);
         assert_eq!(items.len(), 1);
         assert_eq!(

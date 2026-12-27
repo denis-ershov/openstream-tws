@@ -16,7 +16,13 @@ pub fn asset_version() -> &'static str {
     VER.get_or_init(|| {
         let mut hasher = Sha256::new();
         hasher.update(env!("CARGO_PKG_VERSION").as_bytes());
-        for name in ["index.html", "app.css", "app.js", "theme-init.js", "favicon.svg"] {
+        for name in [
+            "index.html",
+            "app.css",
+            "app.js",
+            "theme-init.js",
+            "favicon.svg",
+        ] {
             if let Some(file) = UiAssets::get(name) {
                 hasher.update(name.as_bytes());
                 hasher.update(file.data.as_ref());
@@ -36,7 +42,10 @@ pub async fn fallback_asset(uri: Uri) -> Response {
     if !trimmed.is_empty() && UiAssets::get(trimmed).is_some() {
         let is_versioned = uri
             .query()
-            .map(|q| q.split('&').any(|pair| pair == format!("v={}", asset_version())))
+            .map(|q| {
+                q.split('&')
+                    .any(|pair| pair == format!("v={}", asset_version()))
+            })
             .unwrap_or(false);
         serve_static_file(trimmed, is_versioned)
     } else if trimmed.starts_with("api/") || trimmed.starts_with("torznab/") {
@@ -133,12 +142,14 @@ mod tests {
         let spa_uri: Uri = "/trackers".parse().unwrap();
         let spa_resp = fallback_asset(spa_uri).await;
         assert_eq!(spa_resp.status(), StatusCode::OK);
-        assert!(spa_resp
-            .headers()
-            .get(CONTENT_TYPE)
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .starts_with("text/html"));
+        assert!(
+            spa_resp
+                .headers()
+                .get(CONTENT_TYPE)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("text/html")
+        );
     }
 }

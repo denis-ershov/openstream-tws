@@ -5,15 +5,15 @@ use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 use tokio::task::JoinSet;
 
 use openstream_tws::encoding::TrackerEncoding;
 use openstream_tws::engine::SearchEngine;
 use openstream_tws::history::{FeedCheckpoint, ReleaseHistoryStore};
 use openstream_tws::models::{SearchRequest, TrackerRelease, WebhookRecord};
-use openstream_tws::storage::{default_trackers, StateStore};
-use openstream_tws::trackers::{transport_get_html, TrackerAuthContext};
+use openstream_tws::storage::{StateStore, default_trackers};
+use openstream_tws::trackers::{TrackerAuthContext, transport_get_html};
 use openstream_tws::transport::AccessState;
 
 fn make_release(
@@ -128,14 +128,20 @@ fn migration_from_v1_0_0_schema_preserves_events_and_upgrades_btih_rows() {
     );
     let emitted = store.ingest_releases(&[updated]).unwrap();
     let types: Vec<&str> = emitted.iter().map(|e| e.event_type.as_str()).collect();
-    assert_eq!(types, vec!["release.episodes_added", "release.infohash_changed"]);
+    assert_eq!(
+        types,
+        vec!["release.episodes_added", "release.infohash_changed"]
+    );
     assert_eq!(emitted[1].previous_info_hash.as_deref(), Some(old_hash));
 
     // В базе осталась ровно 1 запись для этой публикации (старая btih-строка обновлена in-place)
     let recent = store.recent_releases(20).unwrap();
     assert_eq!(recent.len(), 1);
     assert!(recent[0].listing_id.starts_with("tws:"));
-    assert_eq!(recent[0].content_id.as_deref(), Some(format!("btih:{new_hash}").as_str()));
+    assert_eq!(
+        recent[0].content_id.as_deref(),
+        Some(format!("btih:{new_hash}").as_str())
+    );
     assert_eq!(recent[0].revision, 2);
 
     // 3) Дубликат с тем же content_id на ДРУГОМ трекере создаёт отдельную публикацию (свой listing_id)
@@ -242,8 +248,20 @@ fn feed_atomic_commit_persists_releases_outbox_and_checkpoint_together() {
     };
 
     let releases = vec![
-        make_release(1, "RuTor", "https://rutor.info/torrent/9001", "Show A S01E01 1080p", None),
-        make_release(1, "RuTor", "https://rutor.info/torrent/9002", "Show B S01E01 1080p", None),
+        make_release(
+            1,
+            "RuTor",
+            "https://rutor.info/torrent/9001",
+            "Show A S01E01 1080p",
+            None,
+        ),
+        make_release(
+            1,
+            "RuTor",
+            "https://rutor.info/torrent/9002",
+            "Show B S01E01 1080p",
+            None,
+        ),
     ];
     let cp = FeedCheckpoint {
         tracker_id: 1,
@@ -273,6 +291,40 @@ fn feed_atomic_commit_persists_releases_outbox_and_checkpoint_together() {
         Some("https://rutor.info/torrent/9001")
     );
 
+    let mut interrupted = cp.clone();
+    interrupted.last_top_guid = None;
+    interrupted.last_ok_at = None;
+    interrupted.gap_detected = true;
+    let item = make_release(
+        1,
+        "RuTor",
+        "https://rutor.info/torrent/9003",
+        "Show A S01E03 1080p",
+        None,
+    );
+    assert_eq!(
+        store
+            .ingest_feed_batch_atomic(std::slice::from_ref(&item), &[], &interrupted)
+            .unwrap()
+            .len(),
+        1
+    );
+    drop(store);
+    let recovered = ReleaseHistoryStore::open(&dir).unwrap();
+    assert_eq!(
+        recovered.list_feed_checkpoints()[0].last_top_guid,
+        cp.last_top_guid
+    );
+    interrupted.last_top_guid = Some(item.guid.clone());
+    interrupted.gap_detected = false;
+    assert!(
+        recovered
+            .ingest_feed_batch_atomic(&[item], &[], &interrupted)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(!recovered.list_feed_checkpoints()[0].gap_detected);
+    drop(recovered);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -420,4 +472,113 @@ async fn external_gateway_ua_handoff_and_unavailable_gateway_handling() {
     .unwrap_err();
     let te = openstream_tws::transport::TransportError::from_anyhow(&err);
     assert_eq!(te.state, AccessState::NetworkError);
+}
+
+#[test]
+fn filter_then_limit_keeps_the_501st_match_and_omits_secrets() {
+    use openstream_tws::api::tws::{TwsFilterParams, filter_and_enrich};
+    let mut releases =
+        vec![make_release(1, "A", "https://example.org/a", "Example 720p", None); 500];
+    releases.push(make_release(
+        2,
+        "B",
+        "https://example.org/b",
+        "Example 2160p",
+        None,
+    ));
+    let params = TwsFilterParams {
+        quality: Some("2160p".into()),
+        limit: Some(1),
+        apikey: Some("test-only".into()),
+        ..Default::default()
+    };
+    let result = filter_and_enrich(releases, &params, "https://tws.test");
+    assert_eq!(result.len(), 1);
+    let link = result[0].download_url.as_deref().unwrap();
+    assert!(link.starts_with("https://tws.test/2/download?guid="));
+    assert!(!link.contains("apikey") && !link.contains("test-only"));
+}
+
+#[test]
+fn documented_yaml_still_loads() {
+    use openstream_tws::trackers::declarative::DeclarativeTrackerSpec;
+    let spec: DeclarativeTrackerSpec =
+        yaml_serde::from_str(include_str!("../docs/declarative-tracker.example.yaml")).unwrap();
+    assert_eq!(spec.to_tracker_config().unwrap().id, 101);
+}
+
+#[tokio::test]
+async fn kinozal_keeps_search_denial_separate_from_home_and_gateway_errors() {
+    use openstream_tws::trackers::{TrackerAdapter, kinozal::KinozalAdapter};
+    use openstream_tws::transport::{TransportError, diagnose_tracker};
+    let denied = || async {
+        (
+            StatusCode::FORBIDDEN,
+            [
+                ("cf-mitigated", "challenge"),
+                ("set-cookie", "session=fixture"),
+            ],
+            "interactive check",
+        )
+    };
+    let app = Router::new()
+        .route("/", get(|| async { "home" }))
+        .route("/browse.php", get(denied))
+        .route("/takelogin.php", post(denied))
+        .route(
+            "/gateway",
+            post(|| async {
+                Json(serde_json::json!({"status":"error","message":"private fixture"}))
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let mut cfg = default_trackers(12)
+        .into_iter()
+        .find(|t| t.slug == "kinozal")
+        .unwrap();
+    cfg.mirrors = vec![base.clone()];
+    cfg.external_gateway_url = Some(format!("{base}/gateway"));
+    let auth = TrackerAuthContext::new(
+        Some("test".into()),
+        Some("test".into()),
+        None,
+        cfg.external_gateway_url.clone(),
+        None,
+    );
+    let report = diagnose_tracker(&client, &cfg, &auth).await;
+    let m = &report.mirrors[0];
+    assert_eq!(m.access_state, AccessState::Available);
+    assert_eq!(m.search_http_status, Some(403));
+    assert_eq!(m.search_access_state, Some(AccessState::ChallengeRequired));
+    assert_eq!(m.gateway_access_state, Some(AccessState::NetworkError));
+    assert!(
+        !m.gateway_error
+            .as_deref()
+            .unwrap()
+            .contains("private fixture")
+    );
+    let err = KinozalAdapter
+        .login(&client, &base, &auth)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        TransportError::from_anyhow(&err).state,
+        AccessState::ChallengeRequired
+    );
+    let err = transport_get_html(
+        &client,
+        &format!("{base}/browse.php"),
+        &cfg,
+        &auth,
+        TrackerEncoding::Windows1251,
+    )
+    .await
+    .unwrap_err();
+    let cause = TransportError::from_anyhow(&err);
+    assert_eq!(cause.http_status, Some(403));
+    assert!(cause.message.contains("шлюз") && !cause.message.contains("private fixture"));
+    server.abort();
 }

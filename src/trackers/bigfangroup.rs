@@ -1,11 +1,11 @@
 use reqwest::Client;
 use scraper::{Html, Selector};
 
-use crate::encoding::{encode_query_component, TrackerEncoding};
+use crate::encoding::{TrackerEncoding, encode_query_component};
 use crate::models::{SearchRequest, TrackerConfig, TrackerRelease};
 use crate::trackers::{
-    infer_video_categories, parse_size_bytes, parse_u32, resolve_url, transport_get_html,
-    BoxFuture, TrackerAdapter, TrackerAuthContext,
+    BoxFuture, TrackerAdapter, TrackerAuthContext, infer_video_categories, parse_size_bytes,
+    parse_u32, resolve_url, transport_get_html,
 };
 
 pub struct BigFanGroupAdapter;
@@ -143,10 +143,16 @@ mod tests {
             </tr>
           </tbody>
         </table>"#;
-        let cfg = default_trackers(12).into_iter().find(|t| t.slug == "bigfangroup").unwrap();
+        let cfg = default_trackers(12)
+            .into_iter()
+            .find(|t| t.slug == "bigfangroup")
+            .unwrap();
         let items = parse_bigfangroup_html(html, "https://bigfangroup.org", &cfg);
         assert_eq!(items.len(), 1);
-        assert_eq!(items[0].guid, "https://bigfangroup.org/details.php?id=88421");
+        assert_eq!(
+            items[0].guid,
+            "https://bigfangroup.org/details.php?id=88421"
+        );
         assert_eq!(
             items[0].download_target.as_deref(),
             Some("https://bigfangroup.org/download.php?id=88421")
