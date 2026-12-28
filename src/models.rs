@@ -95,6 +95,8 @@ pub struct TrackerPublicView {
     pub feed_interval_secs: Option<u64>,
     pub external_gateway_url: Option<String>,
     pub has_external_gateway_token: bool,
+    pub gateway_status: &'static str,
+    pub search_deadline_ms: u64,
     pub username: Option<String>,
     pub has_password: bool,
     pub has_cookie: bool,

@@ -116,6 +116,20 @@ fn auth_err(status: StatusCode) -> Response {
 async fn to_public_view(state: &AppState, t: TrackerConfig) -> TrackerPublicView {
     let health = state.engine.health_for(&t).await;
     let capabilities = state.engine.capabilities_for(&t.slug);
+    let gateway_status = match t.external_gateway_url.as_deref() {
+        None => "disabled",
+        Some(url) if state.store.gateway_policy.authorize(url).is_err() => "blocked",
+        Some(_)
+            if t.external_gateway_token_enc.is_some()
+                && state
+                    .store
+                    .decrypt_opt(&t.external_gateway_token_enc)
+                    .is_none() =>
+        {
+            "token_error"
+        }
+        Some(_) => "allowed",
+    };
     TrackerPublicView {
         id: t.id,
         slug: t.slug,
@@ -130,6 +144,8 @@ async fn to_public_view(state: &AppState, t: TrackerConfig) -> TrackerPublicView
         feed_interval_secs: t.feed_interval_secs,
         external_gateway_url: t.external_gateway_url,
         has_external_gateway_token: t.external_gateway_token_enc.is_some(),
+        gateway_status,
+        search_deadline_ms: state.config.search_deadline_ms,
         username: t.username,
         has_password: t.password_enc.is_some(),
         has_cookie: t.cookie_enc.is_some(),

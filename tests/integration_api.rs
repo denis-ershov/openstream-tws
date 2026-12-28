@@ -881,7 +881,20 @@ async fn gateway_patch_preserves_credentials_and_commits_atomically() {
     let first = "http://gateway:8191/v1";
     let second = "https://second/v1";
     let setup = json!({"username":"test","password":"fixture-password","cookie":"sid=fixture"});
-    assert_eq!(patch(setup, &csrf).await.unwrap().status(), StatusCode::OK);
+    let saved = patch(setup, &csrf).await.unwrap();
+    assert_eq!(saved.status(), StatusCode::OK);
+    let view = body_json(saved).await;
+    assert_eq!(view["gateway_status"], "disabled");
+    assert_eq!(view["search_deadline_ms"], config.search_deadline_ms);
+    store
+        .update_tracker(4, |t, _| {
+            t.external_gateway_url = Some("https://revoked/v1".to_string());
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let revoked = body_json(patch(json!({"timeout_secs":60}), &csrf).await.unwrap()).await;
+    assert_eq!(revoked["gateway_status"], "blocked");
     let enable = json!({"external_gateway_url":first,"external_gateway_token":"fixture-one"});
     assert_eq!(
         patch(enable.clone(), "invalid").await.unwrap().status(),
@@ -906,7 +919,9 @@ async fn gateway_patch_preserves_credentials_and_commits_atomically() {
     );
     let response = patch(enable, &csrf).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    assert!(!body_json(response).await.to_string().contains("fixture"));
+    let view = body_json(response).await;
+    assert_eq!(view["gateway_status"], "allowed");
+    assert!(!view.to_string().contains("fixture"));
     assert_eq!(
         patch(
             json!({"external_gateway_url":"http://GATEWAY:8191/v1/"}),
@@ -1012,5 +1027,33 @@ async fn gateway_patch_preserves_credentials_and_commits_atomically() {
     );
     let cleared = store.get_tracker_by_id(4).await.unwrap();
     assert!(cleared.external_gateway_token_enc.is_none() && cleared.external_gateway_url.is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn diagnostic_autotest_respects_search_cooldown_without_counting_a_failure() {
+    let (state, dir) = build_state();
+    let first = state.engine.probe_tracker_search(4, "fixture", true).await;
+    assert_eq!(first.diagnostics[0].failure_stage, Some("login"));
+    state
+        .autotest
+        .update_config(AutoTestConfig {
+            enabled: false,
+            tracker_ids: vec![4],
+            include_disabled: true,
+            mode: "diagnose".to_string(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let report = state.autotest.run_now(false).await;
+    assert_eq!(report.last_failed, 0);
+    assert_eq!(report.last_results.len(), 1);
+    let result = &report.last_results[0];
+    assert!(result.skipped);
+    assert_eq!(result.failure_stage, Some("cooldown"));
+    assert!(!result.gateway_attempted);
+    assert_eq!(result.consecutive_failures, 0);
+    drop(state);
     let _ = std::fs::remove_dir_all(dir);
 }

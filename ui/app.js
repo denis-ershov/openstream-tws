@@ -262,6 +262,11 @@ const I18N = {
     'toast.cacheCleared': 'Кэш очищен',
     'toast.trackerSaved': 'Настройки трекера сохранены',
     'diag.skipped': 'Пропущено во время паузы',
+    'trackers.gatewayBlocked': 'Шлюз отключён политикой сервера. Доступны только прямые запросы.',
+    'trackers.gatewayTokenError': 'Токен шлюза не читается. Обновите его в настройках.',
+    'trackers.gatewayAllowed': 'Шлюз разрешён',
+    'trackers.searchBudget': 'На весь поиск отведено {total} с, на один запрос задано {request} с. Действует общий лимит.',
+    'trackers.temporaryFailure': 'Сервис временно недоступен. Дождитесь окончания паузы.',
     'diag.stage.login': 'Вход',
     'diag.stage.search': 'Поиск',
     'diag.stage.feed': 'Лента',
@@ -541,6 +546,11 @@ const I18N = {
     'toast.cacheCleared': 'Cache cleared',
     'toast.trackerSaved': 'Tracker settings saved',
     'diag.skipped': 'Skipped during cooldown',
+    'trackers.gatewayBlocked': 'Server policy blocks this gateway. Only direct requests are available.',
+    'trackers.gatewayTokenError': 'The gateway token cannot be read. Update it in settings.',
+    'trackers.gatewayAllowed': 'Gateway permitted',
+    'trackers.searchBudget': 'Search has a {total} s total budget. The {request} s request timeout is capped by that budget.',
+    'trackers.temporaryFailure': 'Service temporarily unavailable. Wait for the cooldown to end.',
     'diag.stage.login': 'Login',
     'diag.stage.search': 'Search',
     'diag.stage.feed': 'Feed',
@@ -1172,6 +1182,7 @@ function renderTrackers() {
 
     const caps = tr.capabilities || {};
     const capPills = [];
+    if (tr.gateway_status === 'allowed') capPills.push('<span class="badge info">' + esc(t('trackers.gatewayAllowed')) + '</span>');
     if (caps.encoding) capPills.push(`<span class="badge muted-badge">${esc(caps.encoding.toUpperCase())}</span>`);
     if (caps.supportsImdb) capPills.push('<span class="badge info">IMDb</span>');
     if (caps.declarative) capPills.push('<span class="badge accent">YAML</span>');
@@ -1206,6 +1217,7 @@ function renderTrackers() {
           <div>${t('trackers.mirror')}: ${esc(tr.mirrors?.[0] || '—')} (${tr.mirrors?.length || 0})${tlsHint}</div>
           <div>${t('trackers.proxy')}: ${esc(tr.proxy_url || t('trackers.direct'))} · ${t('trackers.latency')}: ${lastLat}${avgLat}</div>
           ${capPills.length ? `<div class="tracker-caps">${capPills.join('')}</div>` : ''}
+          ${trackerWarnings(tr).map((text) => '<div class="tracker-hint warn">' + esc(text) + '</div>').join('')}
           ${h.last_error ? `<div class="error">${esc(h.last_error)}</div>` : ''}
           ${hasHint ? `<div class="tracker-hint ${hintCls}">${esc(t(hintKey))}</div>` : ''}
         </div>
@@ -1310,6 +1322,19 @@ function openEditModal(id) {
   $('#edit-cookie').value = '';
   if ($('#edit-clear-cookie')) $('#edit-clear-cookie').checked = false;
   $('#tracker-modal').showModal();
+}
+
+function trackerWarnings(tr) {
+  const hints = [];
+  if (tr.gateway_status === 'blocked') hints.push(t('trackers.gatewayBlocked'));
+  if (tr.gateway_status === 'token_error') hints.push(t('trackers.gatewayTokenError'));
+  if (tr.timeout_secs * 1000 > tr.search_deadline_ms) {
+    hints.push(t('trackers.searchBudget', { total: tr.search_deadline_ms / 1000, request: tr.timeout_secs }));
+  }
+  if (tr.health?.last_http_status === 503 && tr.health.retry_after_secs && tr.health.access_state === 'network_error') {
+    hints.push(t('trackers.temporaryFailure'));
+  }
+  return hints;
 }
 
 function diagnosticDetails(d) {

@@ -218,7 +218,24 @@ impl SearchEngine {
             .ok_or_else(|| anyhow::anyhow!("Tracker not found"))?;
         let client = self.client_pool.search_client(&tracker).await?;
         let auth = self.build_auth_context(&tracker);
-        Ok(run_tracker_diagnosis(&client, &tracker, &auth).await)
+        let report = run_tracker_diagnosis(&client, &tracker, &auth).await;
+        if let Some(last) = report.mirrors.last()
+            && let Some(secs) = last.retry_after_secs
+        {
+            let err = TransportError {
+                state: last.search_access_state.unwrap_or(last.access_state),
+                http_status: last.search_http_status.or(last.http_status),
+                retry_after_secs: Some(secs),
+                message: last
+                    .search_error
+                    .clone()
+                    .or_else(|| last.error.clone())
+                    .unwrap_or_else(|| last.recommendation.clone()),
+            };
+            self.record_failure(tracker_id, &err, Some(&last.mirror))
+                .await;
+        }
+        Ok(report)
     }
 
     pub fn cache_stats(&self) -> (u64, u64) {
@@ -779,6 +796,16 @@ impl SearchEngine {
         let mut relogin_attempted = false;
 
         for mirror in tracker.permitted_mirrors() {
+            if auth.deadline.is_some_and(|end| {
+                end.saturating_duration_since(Instant::now()) <= Duration::from_millis(50)
+            }) {
+                if best_err.message == "No mirrors configured" {
+                    best_err =
+                        TransportError::new(AccessState::NetworkError, "Истёк общий срок поиска");
+                    failure_stage = "deadline";
+                }
+                break;
+            }
             // Если трекер требует авторизацию и куки ещё нет — логинимся один раз и сохраняем сессию
             if tracker.requires_auth
                 && auth.cookie.is_none()
@@ -814,16 +841,15 @@ impl SearchEngine {
                             best_err = te;
                             best_mirror = Some(mirror.clone());
                         }
-                        continue;
+                        break;
                     }
                 }
             }
 
-            // Per-HTTP-request rate limiting перед каждым поисковым запросом к зеркалу
-            self.acquire_rate_limit(tracker.id, tracker.rate_limit_per_min)
-                .await;
             let mut stage = "search";
-            let mut attempt_res = adapter.search(&client, mirror, &tracker, &auth, req).await;
+            let mut attempt_res = self
+                .search_once(adapter.as_ref(), &client, mirror, &tracker, &auth, req)
+                .await;
 
             // Автоматический 1× re-login при протухшей сессии (SessionExpired)
             if let Err(ref err) = attempt_res {
@@ -852,10 +878,16 @@ impl SearchEngine {
                                 format!("Session expired — auto-relogin OK via {mirror}"),
                             )
                             .await;
-                            self.acquire_rate_limit(tracker.id, tracker.rate_limit_per_min)
+                            attempt_res = self
+                                .search_once(
+                                    adapter.as_ref(),
+                                    &client,
+                                    mirror,
+                                    &tracker,
+                                    &auth,
+                                    req,
+                                )
                                 .await;
-                            attempt_res =
-                                adapter.search(&client, mirror, &tracker, &auth, req).await;
                         }
                         Ok(None) => {}
                         Err(login_err) => {
@@ -909,7 +941,8 @@ impl SearchEngine {
                 Err(err) => {
                     let te = TransportError::from_anyhow(&err);
                     // Сохраняем наиболее диагностически значимую ошибку при переборе зеркал
-                    if best_err.message == "No mirrors configured"
+                    if te.retry_after_secs.is_some()
+                        || best_err.message == "No mirrors configured"
                         || te.state.diagnostic_priority() > best_err.state.diagnostic_priority()
                     {
                         failure_stage = stage;
@@ -917,7 +950,10 @@ impl SearchEngine {
                         best_mirror = Some(mirror.clone());
                     }
                     // Если сервер явно ответил 429 — нет смысла долбить остальные зеркала того же трекера
-                    if te.state.needs_manual_attention() || te.state == AccessState::AccessDenied {
+                    if te.retry_after_secs.is_some()
+                        || te.state.needs_manual_attention()
+                        || te.state == AccessState::AccessDenied
+                    {
                         break;
                     }
                 }
@@ -930,7 +966,10 @@ impl SearchEngine {
         self.push_log(
             "warn",
             &tracker.slug,
-            format!("Search failed ({}ms): {}", latency, best_err.message),
+            format!(
+                "Search failed [{failure_stage}] ({}ms): {}",
+                latency, best_err.message
+            ),
         )
         .await;
 
@@ -1249,14 +1288,18 @@ impl SearchEngine {
                 }
                 Err(err) => {
                     let te = TransportError::from_anyhow(&err);
-                    if best_err.message == "No mirrors configured"
+                    if te.retry_after_secs.is_some()
+                        || best_err.message == "No mirrors configured"
                         || te.state.diagnostic_priority() > best_err.state.diagnostic_priority()
                     {
                         failure_stage = stage;
                         best_err = te.clone();
                         best_mirror = Some(mirror.clone());
                     }
-                    if te.state.needs_manual_attention() || te.state == AccessState::AccessDenied {
+                    if te.retry_after_secs.is_some()
+                        || te.state.needs_manual_attention()
+                        || te.state == AccessState::AccessDenied
+                    {
                         break;
                     }
                 }
@@ -1379,6 +1422,36 @@ impl SearchEngine {
         adapter.download(&client, base, &auth, target).await
     }
 
+    /// Ожидание лимита и поиск делят один срок с предыдущими этапами.
+    async fn search_once(
+        &self,
+        adapter: &dyn TrackerAdapter,
+        client: &reqwest::Client,
+        mirror: &str,
+        tracker: &TrackerConfig,
+        auth: &TrackerAuthContext,
+        req: &SearchRequest,
+    ) -> anyhow::Result<Vec<TrackerRelease>> {
+        let attempt = async {
+            self.acquire_rate_limit(tracker.id, tracker.rate_limit_per_min)
+                .await;
+            adapter.search(client, mirror, tracker, auth, req).await
+        };
+        let Some(deadline) = auth.deadline else {
+            return attempt.await;
+        };
+        let remaining = deadline
+            .saturating_duration_since(Instant::now())
+            .saturating_sub(Duration::from_millis(50));
+        let expired = || TransportError::new(AccessState::NetworkError, "Истёк общий срок поиска");
+        if remaining.is_zero() {
+            return Err(expired().into());
+        }
+        tokio::time::timeout(remaining, attempt)
+            .await
+            .map_err(|_| expired())?
+    }
+
     /// Одна попытка входа. Ограничение частоты и запрос входят в бюджет поиска.
     async fn login_once(
         &self,
@@ -1436,7 +1509,7 @@ impl SearchEngine {
         .with_gateway_policy(self.store.gateway_policy.clone())
     }
 
-    async fn active_cooldown(&self, tracker_id: u32) -> Option<(AccessState, u64)> {
+    pub(crate) async fn active_cooldown(&self, tracker_id: u32) -> Option<(AccessState, u64)> {
         let guard = self.circuits.read().await;
         if let Some(st) = guard.get(&tracker_id)
             && let Some(until) = st.opened_until
@@ -1496,8 +1569,8 @@ impl SearchEngine {
         }
 
         // Адаптивный cooldown по причине отказа
-        if err.state == AccessState::RateLimited {
-            let secs = err.retry_after_secs.unwrap_or(60).clamp(10, 600);
+        if err.state == AccessState::RateLimited || err.retry_after_secs.is_some() {
+            let secs = err.retry_after_secs.unwrap_or(60).clamp(5, 3600);
             st.opened_until = Some(Instant::now() + Duration::from_secs(secs));
             st.health.retry_after_secs = Some(secs);
             st.health.status = "circuit_open".to_string();
@@ -1661,6 +1734,24 @@ mod tests {
             4,
         ));
         (engine, dir)
+    }
+
+    #[tokio::test]
+    async fn unavailable_pauses_search_and_preserves_long_retry_after() {
+        let (engine, dir) = test_engine();
+        let err = TransportError::new(AccessState::NetworkError, "HTTP 503")
+            .with_status(503)
+            .with_retry_after(1800);
+        engine.record_failure(1, &err, None).await;
+        let report = engine.probe_tracker_search(1, "fixture", false).await;
+        assert!(report.diagnostics[0].skipped);
+        let tracker = engine.store.get_tracker_by_id(1).await.unwrap();
+        let health = engine.health_for(&tracker).await;
+        assert_eq!(health.last_http_status, Some(503));
+        assert!(health.retry_after_secs.unwrap() > 1700);
+        assert_eq!(health.total_requests, 1);
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

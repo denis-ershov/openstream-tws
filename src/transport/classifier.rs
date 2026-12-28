@@ -218,6 +218,16 @@ pub fn classify_http_response(
         .with_status(code);
     }
 
+    if status == StatusCode::SERVICE_UNAVAILABLE {
+        let retry = parse_retry_after(headers).unwrap_or(60);
+        return TransportError::new(
+            AccessState::NetworkError,
+            format!("{tracker_name} HTTP 503 — сервис временно недоступен"),
+        )
+        .with_status(code)
+        .with_retry_after(retry);
+    }
+
     if status == StatusCode::FORBIDDEN {
         return TransportError::new(
             AccessState::AccessDenied,
@@ -380,6 +390,23 @@ fn has_captcha_markers(lower: &str) -> bool {
 mod tests {
     use super::*;
     use reqwest::header::HeaderValue;
+
+    #[test]
+    fn unavailable_respects_retry_after_without_masking_challenges() {
+        let mut headers = HeaderMap::new();
+        for (value, expected) in [("invalid", 60), ("1800", 1800), ("99999", 3600)] {
+            headers.insert(RETRY_AFTER, value.parse().unwrap());
+            let err = classify_http_response("test", StatusCode::SERVICE_UNAVAILABLE, &headers, "");
+            assert_eq!(err.http_status, Some(503));
+            assert_eq!(err.state, AccessState::NetworkError);
+            assert_eq!(err.retry_after_secs, Some(expected));
+        }
+        headers.insert("cf-mitigated", HeaderValue::from_static("challenge"));
+        assert_eq!(
+            classify_http_response("test", StatusCode::SERVICE_UNAVAILABLE, &headers, "").state,
+            AccessState::ChallengeRequired
+        );
+    }
 
     #[test]
     fn classifies_429_with_retry_after() {

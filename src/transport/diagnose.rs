@@ -17,6 +17,8 @@ const DIAGNOSE_BODY_PREFIX_BYTES: usize = 256 * 1024;
 pub struct MirrorDiagnostic {
     pub mirror: String,
     pub reachable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_after_secs: Option<u64>,
     pub latency_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub http_status: Option<u16>,
@@ -138,10 +140,12 @@ pub async fn diagnose_tracker(
                         Err(e) => (0, false, String::new(), Some(e)),
                     };
 
+                let mut retry_after_secs = None;
                 let (access_state, error) = if let Some(re) = read_err {
                     (re.state, Some(re.message))
                 } else if !status.is_success() {
                     let te = classify_http_response(&tracker.name, status, &headers, &body_text);
+                    retry_after_secs = te.retry_after_secs;
                     (te.state, Some(te.message))
                 } else if let Some(te) = classify_html_body(
                     &tracker.slug,
@@ -157,6 +161,7 @@ pub async fn diagnose_tracker(
                 MirrorDiagnostic {
                     mirror: mirror.clone(),
                     reachable: true,
+                    retry_after_secs,
                     latency_ms,
                     http_status: Some(status.as_u16()),
                     access_state,
@@ -185,6 +190,7 @@ pub async fn diagnose_tracker(
                 MirrorDiagnostic {
                     mirror: mirror.clone(),
                     reachable: false,
+                    retry_after_secs: None,
                     latency_ms,
                     http_status: te.http_status,
                     access_state: te.state,
@@ -210,7 +216,9 @@ pub async fn diagnose_tracker(
         };
 
         // 2. Проверка поискового URL (если главная ответила, чтобы не давать ложный «доступен» при закрытом поиске)
-        if let Some(probe_url) = search_probe_url_for_slug(&tracker.slug, mirror) {
+        if diag.retry_after_secs.is_none()
+            && let Some(probe_url) = search_probe_url_for_slug(&tracker.slug, mirror)
+        {
             diag.search_probe_url = Some(probe_url.clone());
             let s_started = Instant::now();
             match client
@@ -230,6 +238,7 @@ pub async fn diagnose_tracker(
                             if !status.is_success() {
                                 let te =
                                     classify_http_response(&tracker.name, status, &headers, &body);
+                                diag.retry_after_secs = te.retry_after_secs;
                                 diag.search_access_state = Some(te.state);
                                 diag.search_error = Some(te.message);
                             } else if let Some(te) = classify_html_body(
@@ -258,6 +267,12 @@ pub async fn diagnose_tracker(
                     diag.search_error = Some(te.message);
                 }
             }
+        }
+
+        if let Some(secs) = diag.retry_after_secs {
+            diag.recommendation = format!("Проверки приостановлены на {secs} с");
+            results.push(diag);
+            break;
         }
 
         // 3. Проверка через настроенный External Gateway
@@ -438,6 +453,32 @@ fn clean_cookie_pairs(input: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn retry_after_stops_diagnostic_probes() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let app = axum::Router::new().route(
+            "/",
+            axum::routing::get(|| async {
+                (
+                    axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                    [("retry-after", "121")],
+                    "maintenance",
+                )
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut cfg = crate::storage::default_trackers(5).remove(0);
+        cfg.mirrors = vec![base.clone(), format!("{base}/next")];
+        let auth = TrackerAuthContext::new(None, None, None, Some(base), None);
+        let report = diagnose_tracker(&Client::new(), &cfg, &auth).await;
+        assert_eq!(report.mirrors.len(), 1);
+        let first = &report.mirrors[0];
+        assert_eq!(first.retry_after_secs, Some(121));
+        assert!(first.search_probe_url.is_none() && !first.gateway_tested);
+        server.abort();
+    }
 
     #[test]
     fn normalizes_cookie_from_curl_json_and_raw_header() {

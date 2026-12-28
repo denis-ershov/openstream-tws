@@ -269,7 +269,8 @@ impl TrackerAutoTester {
                 .await;
 
             // Опциональный авто-перелогин при SessionExpired
-            if !item.ok
+            if !item.skipped
+                && !item.ok
                 && tracker.cookie_enc.is_none()
                 && cfg.auto_relogin_on_expired
                 && item.access_state == AccessState::SessionExpired
@@ -394,6 +395,31 @@ impl TrackerAutoTester {
         ignore_cooldown: bool,
     ) -> AutoTestTrackerResult {
         if cfg.mode == "diagnose" {
+            if !ignore_cooldown
+                && let Some((state, remaining)) = self.engine.active_cooldown(tracker.id).await
+            {
+                return AutoTestTrackerResult {
+                    tracker_id: tracker.id,
+                    slug: tracker.slug.clone(),
+                    name: tracker.name.clone(),
+                    ok: false,
+                    skipped: true,
+                    access_state: state,
+                    http_status: None,
+                    latency_ms: 0,
+                    sample_count: 0,
+                    via_gateway: false,
+                    gateway_attempted: false,
+                    gateway_succeeded: false,
+                    gateway_latency_ms: None,
+                    failure_stage: Some("cooldown"),
+                    mirror: None,
+                    error: Some(format!("Пауза ещё {remaining} с")),
+                    consecutive_failures: 0,
+                    auto_disabled: false,
+                    checked_at: Utc::now(),
+                };
+            }
             let started = Instant::now();
             match self.engine.diagnose_tracker(tracker.id).await {
                 Ok(report) => {

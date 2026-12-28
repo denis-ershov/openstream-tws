@@ -309,13 +309,14 @@ pub async fn fetch_html_checked(
 
 fn should_fallback_to_gateway(err: &anyhow::Error) -> bool {
     let te = TransportError::from_anyhow(err);
-    matches!(
-        te.state,
-        AccessState::AccessDenied
-            | AccessState::ChallengeRequired
-            | AccessState::CaptchaRequired
-            | AccessState::NetworkError
-    )
+    te.retry_after_secs.is_none()
+        && matches!(
+            te.state,
+            AccessState::AccessDenied
+                | AccessState::ChallengeRequired
+                | AccessState::CaptchaRequired
+                | AccessState::NetworkError
+        )
 }
 
 async fn checked_fallback(
