@@ -10,6 +10,7 @@ services:
       - TWS_PORT=9117
       - TWS_DATA_DIR=/data
       - TWS_ENV=${TWS_ENV:-production}
+      - TWS_TRUSTED_GATEWAY_URLS=${TWS_TRUSTED_GATEWAY_URLS:-}
       - TWS_LOG_LEVEL=${TWS_LOG_LEVEL:-info}
       - TWS_ADMIN_USER=${TWS_ADMIN_USER:-admin}
       - TWS_ADMIN_PASSWORD=${TWS_ADMIN_PASSWORD:?TWS_ADMIN_PASSWORD must be set}

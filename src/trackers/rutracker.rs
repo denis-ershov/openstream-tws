@@ -5,12 +5,21 @@ use scraper::{Html, Selector};
 use crate::encoding::{TrackerEncoding, encode_form_body};
 use crate::models::{SearchRequest, TrackerConfig, TrackerRelease};
 use crate::trackers::{
-    BoxFuture, TrackerAdapter, TrackerAuthContext, infer_video_categories, parse_size_bytes,
-    parse_u32, resolve_url, transport_post_form_html,
+    BoxFuture, TrackerAdapter, TrackerAuthContext, auth_headers, infer_video_categories,
+    parse_size_bytes, parse_u32, resolve_url, transport_post_form_html,
 };
 use crate::transport::{AccessState, TransportError};
 
 pub struct RuTrackerAdapter;
+
+fn has_session(cookie: Option<&str>) -> bool {
+    cookie
+        .unwrap_or_default()
+        .split(';')
+        .filter_map(|pair| pair.trim().split_once('='))
+        .rfind(|(name, _)| *name == "bb_session")
+        .is_some_and(|(_, v)| !matches!(v.trim(), "" | "0" | "deleted" | "\"\""))
+}
 
 impl TrackerAdapter for RuTrackerAdapter {
     fn slug(&self) -> &'static str {
@@ -41,8 +50,12 @@ impl TrackerAdapter for RuTrackerAdapter {
                 ],
                 TrackerEncoding::Windows1251,
             );
+            // Вход по паролю не должен подтверждаться старой сессией.
+            let mut headers = auth_headers(auth);
+            headers.remove(reqwest::header::COOKIE);
             let resp = client
                 .post(format!("{base}/forum/login.php"))
+                .headers(headers)
                 .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .body(body)
                 .send()
@@ -51,29 +64,19 @@ impl TrackerAdapter for RuTrackerAdapter {
             let (cookie, html) =
                 super::checked_login_response(resp, self.slug(), TrackerEncoding::Windows1251)
                     .await?;
-            if html.contains("cap_sid")
-                && cookie
-                    .as_deref()
-                    .map(|c| !c.contains("bb_session"))
-                    .unwrap_or(true)
-            {
-                return Err(TransportError::new(
-                    AccessState::CaptchaRequired,
-                    "RuTracker requested CAPTCHA — paste bb_session cookie in tracker settings",
-                )
-                .into());
-            }
-            if cookie
-                .as_deref()
-                .map(|c| !c.contains("bb_session"))
-                .unwrap_or(true)
-                && html.contains("login_username")
-            {
-                return Err(TransportError::new(
-                    AccessState::AuthenticationRequired,
-                    "RuTracker login rejected (check credentials)",
-                )
-                .into());
+            if !has_session(cookie.as_deref()) {
+                let (state, message) = if html.contains("cap_sid") {
+                    (
+                        AccessState::CaptchaRequired,
+                        "RuTracker запрашивает ручную проверку",
+                    )
+                } else {
+                    (
+                        AccessState::AuthenticationRequired,
+                        "RuTracker не подтвердил сессию",
+                    )
+                };
+                return Err(TransportError::new(state, message).into());
             }
             Ok(cookie)
         })
@@ -212,6 +215,21 @@ pub fn parse_rutracker_html(
 mod tests {
     use super::*;
     use crate::storage::default_trackers;
+
+    #[test]
+    fn login_requires_named_nonempty_session() {
+        assert!(!has_session(None));
+        for value in [
+            "sid=bb_session",
+            "other_bb_session=abc",
+            "bb_session=",
+            "bb_session=deleted",
+            "bb_session=ok; bb_session=0",
+        ] {
+            assert!(!has_session(Some(value)));
+        }
+        assert!(has_session(Some("lang=ru; bb_session=fixture==")));
+    }
 
     #[test]
     fn parses_rutracker_sample_row() {

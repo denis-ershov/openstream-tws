@@ -105,8 +105,12 @@ impl TrackerAdapter for KinozalAdapter {
                 &[("username", user), ("password", pass)],
                 TrackerEncoding::Windows1251,
             );
+            // Вход по паролю не должен подтверждаться старой сессией.
+            let mut headers = auth_headers(auth);
+            headers.remove(reqwest::header::COOKIE);
             let resp = client
                 .post(format!("{base}/takelogin.php"))
+                .headers(headers)
                 .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .body(body)
                 .send()

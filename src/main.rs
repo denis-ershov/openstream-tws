@@ -67,6 +67,13 @@ async fn main() -> anyhow::Result<()> {
 
     // Production-гейт: запрещаем запуск с небезопасными дефолтами в production-режиме
     config.validate_startup()?;
+    let gateway_urls = std::env::var_os("TWS_TRUSTED_GATEWAY_URLS").unwrap_or_default();
+    let gateway_policy = openstream_tws::security::GatewayPolicy::parse(
+        gateway_urls
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("TWS_TRUSTED_GATEWAY_URLS требует UTF-8"))?,
+    )
+    .map_err(|e| anyhow::anyhow!("TWS_TRUSTED_GATEWAY_URLS — {e}"))?;
     if !config.production_mode && (config.admin_password_is_weak() || config.master_key_is_default)
     {
         tracing::warn!(
@@ -80,13 +87,29 @@ async fn main() -> anyhow::Result<()> {
         .filter_map(|s| s.to_tracker_config().ok())
         .collect();
 
-    let store = Arc::new(StateStore::load_or_init(
-        &config.data_dir,
-        &config.master_key,
-        config.initial_api_key.clone(),
-        config.default_timeout_secs,
-        extra_trackers,
-    )?);
+    let store = Arc::new(
+        StateStore::load_or_init(
+            &config.data_dir,
+            &config.master_key,
+            config.initial_api_key.clone(),
+            config.default_timeout_secs,
+            extra_trackers,
+        )?
+        .with_gateway_policy(gateway_policy.clone()),
+    );
+
+    for tracker in store.trackers().await {
+        if tracker
+            .external_gateway_url
+            .as_deref()
+            .is_some_and(|url| gateway_policy.authorize(url).is_err())
+        {
+            tracing::warn!(
+                tracker_id = tracker.id,
+                "Сохранённый шлюз заблокирован политикой TWS_TRUSTED_GATEWAY_URLS"
+            );
+        }
+    }
 
     if let Some(path) = std::env::var_os("TWS_TRACKER_ACCOUNTS_FILE").filter(|p| !p.is_empty()) {
         anyhow::ensure!(

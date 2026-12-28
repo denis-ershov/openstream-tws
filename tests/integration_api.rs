@@ -16,7 +16,7 @@ use openstream_tws::engine::SearchEngine;
 use openstream_tws::feed::TrackerFeedEngine;
 use openstream_tws::history::ReleaseHistoryStore;
 use openstream_tws::models::AutoTestConfig;
-use openstream_tws::security::LoginRateLimiter;
+use openstream_tws::security::{GatewayPolicy, LoginRateLimiter};
 use openstream_tws::storage::StateStore;
 use openstream_tws::webhooks::WebhookDispatcher;
 
@@ -65,7 +65,10 @@ fn build_state() -> (AppState, PathBuf) {
             config.default_timeout_secs,
             Vec::new(),
         )
-        .unwrap(),
+        .unwrap()
+        .with_gateway_policy(
+            GatewayPolicy::parse("http://gateway:8191/v1,https://second/v1").unwrap(),
+        ),
     );
     let history = Arc::new(ReleaseHistoryStore::open(&dir).unwrap());
     let webhooks = WebhookDispatcher::spawn(Arc::clone(&store), Arc::clone(&history));
@@ -281,35 +284,7 @@ async fn integration_public_native_prowlarr_torznab_metrics_and_mcp() {
 async fn integration_admin_csrf_webhooks_ssrf_and_yaml_hot_reload() {
     let (app, dir) = build_test_app();
 
-    // Login as admin
-    let login_resp = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/admin/login")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    json!({ "username": "admin", "password": "IntegrationPassword2026!" })
-                        .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(login_resp.status(), StatusCode::OK);
-    let cookie = login_resp
-        .headers()
-        .get("set-cookie")
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string();
-    let login_body = body_json(login_resp).await;
-    let csrf = login_body["csrfToken"].as_str().unwrap().to_string();
+    let (cookie, csrf) = admin_session(&app).await;
 
     for scopes in [json!([]), json!(["unknown"]), json!(["search", "unknown"])] {
         let response = app
@@ -847,5 +822,195 @@ async fn tracker_import_rejects_nonstandard_destination_without_partial_changes(
     std::fs::write(&path, r#"{"unknown":"sensitive-fixture"}"#).unwrap();
     let err = store.provision_tracker_accounts(&path).await.unwrap_err();
     assert!(!err.to_string().contains("sensitive-fixture"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+async fn admin_session(app: &axum::Router) -> (String, String) {
+    // Login as admin
+    let login_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/admin/login")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "username": "admin", "password": "IntegrationPassword2026!" })
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(login_resp.status(), StatusCode::OK);
+    let cookie = login_resp
+        .headers()
+        .get("set-cookie")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let login_body = body_json(login_resp).await;
+    let csrf = login_body["csrfToken"].as_str().unwrap().to_string();
+
+    (cookie, csrf)
+}
+
+#[tokio::test]
+async fn gateway_patch_preserves_credentials_and_commits_atomically() {
+    let (state, dir) = build_state();
+    let store = state.store.clone();
+    let config = state.config.clone();
+    let app = build_router(state);
+    let (cookie, csrf) = admin_session(&app).await;
+    let patch = |payload: serde_json::Value, token: &str| {
+        app.clone().oneshot(
+            Request::builder()
+                .method(Method::PATCH)
+                .uri("/api/admin/trackers/4")
+                .header("cookie", &cookie)
+                .header("x-csrf-token", token)
+                .header("content-type", "application/json")
+                .body(Body::from(payload.to_string()))
+                .unwrap(),
+        )
+    };
+    let first = "http://gateway:8191/v1";
+    let second = "https://second/v1";
+    let setup = json!({"username":"test","password":"fixture-password","cookie":"sid=fixture"});
+    assert_eq!(patch(setup, &csrf).await.unwrap().status(), StatusCode::OK);
+    let enable = json!({"external_gateway_url":first,"external_gateway_token":"fixture-one"});
+    assert_eq!(
+        patch(enable.clone(), "invalid").await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        patch(json!({"external_gateway_token":"orphan"}), &csrf)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        patch(
+            json!({"external_gateway_url": first,"external_gateway_token":"bad\nvalue"}),
+            &csrf
+        )
+        .await
+        .unwrap()
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let response = patch(enable, &csrf).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(!body_json(response).await.to_string().contains("fixture"));
+    assert_eq!(
+        patch(
+            json!({"external_gateway_url":"http://GATEWAY:8191/v1/"}),
+            &csrf
+        )
+        .await
+        .unwrap()
+        .status(),
+        StatusCode::OK
+    );
+    let saved = store.get_tracker_by_id(4).await.unwrap();
+    assert_eq!(
+        store
+            .decrypt_opt(&saved.external_gateway_token_enc)
+            .as_deref(),
+        Some("fixture-one")
+    );
+    assert_eq!(
+        store.decrypt_opt(&saved.password_enc).as_deref(),
+        Some("fixture-password")
+    );
+    assert_eq!(
+        store.decrypt_opt(&saved.cookie_enc).as_deref(),
+        Some("sid=fixture")
+    );
+    let disk = std::fs::read(dir.join("state.json")).unwrap();
+    for url in [
+        "http://unknown:8191/v1",
+        "http://gateway:8191/v2",
+        "https://public.example/v1",
+    ] {
+        assert_eq!(
+            patch(
+                json!({"external_gateway_url":url,"clear_password":true}),
+                &csrf
+            )
+            .await
+            .unwrap()
+            .status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let tmp = dir.join("state.json.tmp");
+    std::fs::create_dir(&tmp).unwrap();
+    let change = json!({"external_gateway_url":second});
+    assert_eq!(
+        patch(change.clone(), &csrf).await.unwrap().status(),
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    std::fs::remove_dir(&tmp).unwrap();
+    assert_eq!(std::fs::read(dir.join("state.json")).unwrap(), disk);
+    let unchanged = store.get_tracker_by_id(4).await.unwrap();
+    assert_eq!(unchanged.external_gateway_url.as_deref(), Some(first));
+    assert_eq!(
+        store
+            .decrypt_opt(&unchanged.external_gateway_token_enc)
+            .as_deref(),
+        Some("fixture-one")
+    );
+    assert_eq!(patch(change, &csrf).await.unwrap().status(), StatusCode::OK);
+    assert!(
+        store
+            .get_tracker_by_id(4)
+            .await
+            .unwrap()
+            .external_gateway_token_enc
+            .is_none()
+    );
+    assert_eq!(
+        patch(
+            json!({"external_gateway_url":first,"external_gateway_token":"fixture-two"}),
+            &csrf
+        )
+        .await
+        .unwrap()
+        .status(),
+        StatusCode::OK
+    );
+    let restarted =
+        StateStore::load_or_init(&dir, &config.master_key, None, 5, Vec::new()).unwrap();
+    let reloaded = restarted.get_tracker_by_id(4).await.unwrap();
+    assert_eq!(reloaded.external_gateway_url.as_deref(), Some(first));
+    assert_eq!(
+        restarted
+            .decrypt_opt(&reloaded.external_gateway_token_enc)
+            .as_deref(),
+        Some("fixture-two")
+    );
+    assert_eq!(
+        restarted.decrypt_opt(&reloaded.password_enc).as_deref(),
+        Some("fixture-password")
+    );
+    assert_eq!(
+        restarted.decrypt_opt(&reloaded.cookie_enc).as_deref(),
+        Some("sid=fixture")
+    );
+    assert_eq!(
+        patch(json!({"external_gateway_url":""}), &csrf)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    let cleared = store.get_tracker_by_id(4).await.unwrap();
+    assert!(cleared.external_gateway_token_enc.is_none() && cleared.external_gateway_url.is_none());
     let _ = std::fs::remove_dir_all(dir);
 }

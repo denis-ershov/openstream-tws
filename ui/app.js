@@ -262,6 +262,15 @@ const I18N = {
     'toast.cacheCleared': 'Кэш очищен',
     'toast.trackerSaved': 'Настройки трекера сохранены',
     'diag.skipped': 'Пропущено во время паузы',
+    'diag.stage.login': 'Вход',
+    'diag.stage.search': 'Поиск',
+    'diag.stage.feed': 'Лента',
+    'diag.stage.deadline': 'Истекло время поиска',
+    'diag.stage.adapter': 'Адаптер',
+    'diag.stage.client': 'Соединение',
+    'diag.stage.diagnose': 'Диагностика',
+    'diag.stage.gatewayOk': 'Шлюз ответил',
+    'diag.stage.gatewayFailed': 'Ошибка шлюза',
     'diag.home': 'Главная',
     'diag.probe': 'Проверка поиска',
     'toast.scopeRequired': 'Выберите хотя бы одно право',
@@ -532,6 +541,15 @@ const I18N = {
     'toast.cacheCleared': 'Cache cleared',
     'toast.trackerSaved': 'Tracker settings saved',
     'diag.skipped': 'Skipped during cooldown',
+    'diag.stage.login': 'Login',
+    'diag.stage.search': 'Search',
+    'diag.stage.feed': 'Feed',
+    'diag.stage.deadline': 'Search timed out',
+    'diag.stage.adapter': 'Adapter',
+    'diag.stage.client': 'Connection',
+    'diag.stage.diagnose': 'Diagnostics',
+    'diag.stage.gatewayOk': 'Gateway OK',
+    'diag.stage.gatewayFailed': 'Gateway failed',
     'diag.home': 'Home page',
     'diag.probe': 'Search probe',
     'toast.scopeRequired': 'Select at least one permission',
@@ -1065,7 +1083,7 @@ function renderAutoTest() {
       const extra = r.skipped ? t('diag.skipped') : r.ok
         ? `${r.sampleCount ? `${r.sampleCount} · ` : ''}${r.latencyMs} ${t('sys.ms')}${r.viaGateway ? ' · GW' : ''}`
         : `${r.accessState}${r.httpStatus ? ` (${r.httpStatus})` : ''}${r.autoDisabled ? ' · OFF' : ''}`;
-      return `<span class="badge ${cls}" title="${esc(r.error || r.mirror || '')}">${esc(r.name)}: ${esc(extra)}</span>`;
+      return `<span class="badge ${cls}" title="${esc([diagnosticDetails(r), r.error || r.mirror].filter(Boolean).join(' · '))}">${esc(r.name)}: ${esc([extra, r.ok ? '' : diagnosticDetails(r)].filter(Boolean).join(' · '))}</span>`;
     }).join('');
   }
 
@@ -1225,7 +1243,7 @@ async function diagnoseTracker(id, btn) {
         <div class="tracker-meta mt-6">
           <div>${t('diag.home')}: ${esc(m.accessState)} ${m.httpStatus || ''} · ${t('trackers.latency')}: ${m.latencyMs} ${t('sys.ms')} · ${fmtBytes(m.bodyBytes)}${m.bodyTruncated ? ' (prefix)' : ''}${m.serverHeader ? ` · Server: ${esc(m.serverHeader)}` : ''}${m.cfRay ? ` · CF-Ray: ${esc(m.cfRay)}` : ''}</div>
           ${m.searchAccessState ? `<div>${t('diag.probe')}: <strong>${esc(m.searchAccessState)}</strong>${m.searchHttpStatus ? ` (${m.searchHttpStatus})` : ''}${m.searchLatencyMs != null ? ` · ${m.searchLatencyMs} ${t('sys.ms')}` : ''}${m.searchError ? ` — ${esc(m.searchError)}` : ''}</div>` : ''}
-          ${m.gatewayTested ? `<div>External Gateway: <strong>${esc(m.gatewayAccessState || 'error')}</strong>${m.gatewayHttpStatus ? ` (${m.gatewayHttpStatus})` : ''}${m.gatewayLatencyMs != null ? ` · ${m.gatewayLatencyMs} ${t('sys.ms')}` : ''}${m.gatewayError ? ` — ${esc(m.gatewayError)}` : ''}</div>` : ''}
+          ${(m.gatewayTested || m.gatewayError) ? `<div>External Gateway: <strong>${esc(m.gatewayAccessState || 'error')}</strong>${m.gatewayHttpStatus ? ` (${m.gatewayHttpStatus})` : ''}${m.gatewayLatencyMs != null ? ` · ${m.gatewayLatencyMs} ${t('sys.ms')}` : ''}${m.gatewayError ? ` — ${esc(m.gatewayError)}` : ''}</div>` : ''}
           ${m.error ? `<div class="error">${esc(m.error)}</div>` : ''}
           <div class="tracker-hint">${esc(m.recommendation)}</div>
         </div>
@@ -1294,14 +1312,28 @@ function openEditModal(id) {
   $('#tracker-modal').showModal();
 }
 
+function diagnosticDetails(d) {
+  if (!d || d.skipped) return '';
+  const stage = d.failure_stage ?? d.failureStage;
+  const parts = stage ? [t('diag.stage.' + stage)] : [];
+  if (d.gateway_attempted ?? d.gatewayAttempted) {
+    const ok = d.gateway_succeeded ?? d.gatewaySucceeded;
+    const ms = d.gateway_latency_ms ?? d.gatewayLatencyMs;
+    parts.push(t(ok ? 'diag.stage.gatewayOk' : 'diag.stage.gatewayFailed')
+      + (ms == null ? '' : ' (' + ms + ' ' + t('sys.ms') + ')'));
+  }
+  return parts.join(' · ');
+}
+
 async function testTracker(id, btn) {
   btn.disabled = true;
   btn.textContent = t('actions.testing');
   try {
     const res = await api(`/api/admin/trackers/${id}/test`, { method: 'POST' });
-    toast(res.ok
+    const message = res.ok
       ? t('toast.testOk', { count: res.sampleCount, ms: res.diagnostic?.latency_ms ?? 0 })
-      : t('toast.testErr', { err: res.diagnostic?.error || 'fail' }));
+      : t('toast.testErr', { err: res.diagnostic?.error || 'fail' });
+    toast([diagnosticDetails(res.diagnostic), message].filter(Boolean).join(' · '));
     await loadAll();
   } catch (e) {
     toast(t('toast.testErr', { err: e.message }));
@@ -1501,7 +1533,7 @@ function renderSearchOutcome(outcome) {
   state.lastSearch = outcome;
   const diagHtml = (outcome.diagnostics || []).map((d) => `
     <span class="badge ${d.ok ? 'ok' : 'err'}" title="${esc(d.error || d.mirror || '')}">
-      ${esc(d.name)}: ${d.ok ? `${d.count} · ${d.latency_ms} ${t('sys.ms')}` : esc(d.error || 'err')}
+      ${esc(d.name)}: ${diagnosticDetails(d) ? esc(diagnosticDetails(d)) + ' · ' : ''}${d.ok ? `${d.count} · ${d.latency_ms} ${t('sys.ms')}` : esc(d.error || 'err')}
     </span>
   `).join('');
   const partialBadge = outcome.partial
@@ -1747,13 +1779,15 @@ $('#tracker-form').onsubmit = async (e) => {
     enabled: $('#edit-enabled').checked,
     mirrors,
     proxy_url: $('#edit-proxy').value.trim(),
-    external_gateway_url: $('#edit-gateway')?.value.trim() || '',
     allow_insecure_tls: $('#edit-insecure-tls').checked,
     timeout_secs: Number($('#edit-timeout').value) || 12,
     rate_limit_per_min: Number($('#edit-rpm').value) || 25,
     feed_interval_secs: Number($('#edit-feed-interval')?.value || 0),
     username: $('#edit-username').value.trim(),
   };
+  const gateway = $('#edit-gateway')?.value.trim();
+  const originalGateway = state.trackers.find((tr) => tr.id === id)?.external_gateway_url || '';
+  if (gateway != null && gateway !== originalGateway) payload.external_gateway_url = gateway;
   if ($('#edit-gateway-token')?.value.trim()) {
     payload.external_gateway_token = $('#edit-gateway-token').value.trim();
   }

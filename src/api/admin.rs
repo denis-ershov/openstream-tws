@@ -11,8 +11,8 @@ use crate::api::tws::{TwsFilterParams, TwsSearchResponse, filter_and_enrich, res
 use crate::api::{ADMIN_SESSION_COOKIE, AppState};
 use crate::models::{AutoTestConfig, SearchRequest, TrackerConfig, TrackerPublicView};
 use crate::security::{
-    constant_time_secret_eq, evaluate_security_posture, extract_client_ip, is_internal_gateway_url,
-    validate_gateway_url, validate_mirror_url, validate_proxy_url,
+    constant_time_secret_eq, evaluate_security_posture, extract_client_ip, validate_mirror_url,
+    validate_proxy_url,
 };
 use crate::trackers::declarative::{
     catalog_templates, delete_declarative_yaml, load_declarative_specs, save_declarative_yaml,
@@ -408,12 +408,24 @@ pub async fn update_tracker(
         None
     };
 
+    if body.clear_external_gateway_token != Some(true)
+        && body
+            .external_gateway_token
+            .as_deref()
+            .is_some_and(|tok| tok.trim().chars().any(char::is_control))
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error":"Некорректный токен шлюза"})),
+        )
+            .into_response();
+    }
     let validated_gateway = if let Some(gw) = body.external_gateway_url {
         let trimmed = gw.trim();
         if trimmed.is_empty() {
             Some(None)
         } else {
-            match validate_gateway_url(trimmed) {
+            match state.store.gateway_policy.authorize(trimmed) {
                 Ok(clean) => Some(Some(clean)),
                 Err(err) => {
                     return (
@@ -447,22 +459,26 @@ pub async fn update_tracker(
                 t.proxy_url = proxy_opt;
             }
             if let Some(gw_opt) = validated_gateway {
-                if t.external_gateway_url != gw_opt {
+                let previous = t
+                    .external_gateway_url
+                    .as_deref()
+                    .and_then(|url| crate::security::validate_gateway_url(url).ok());
+                if gw_opt.is_none() || previous != gw_opt {
                     t.external_gateway_token_enc = None;
-                    anyhow::ensure!(
-                        gw_opt.is_none()
-                            || !t.has_credentials()
-                            || gw_opt
-                                .as_deref()
-                                .is_some_and(is_internal_gateway_url),
-                        "Сначала очистите реквизиты трекера перед сменой шлюза или укажите внутренний шлюз (sidecar)"
-                    );
                 }
                 t.external_gateway_url = gw_opt;
             }
             if body.clear_external_gateway_token == Some(true) {
                 t.external_gateway_token_enc = None;
             } else if let Some(tok) = body.external_gateway_token.filter(|s| !s.trim().is_empty()) {
+                anyhow::ensure!(
+                    t.external_gateway_url.as_deref().is_some_and(|url| state
+                        .store
+                        .gateway_policy
+                        .authorize(url)
+                        .is_ok()),
+                    "Сначала укажите разрешённый шлюз"
+                );
                 t.external_gateway_token_enc = Some(secret_box.encrypt(tok.trim())?);
             }
             if let Some(allow_insecure) = body.allow_insecure_tls {

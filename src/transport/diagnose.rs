@@ -262,52 +262,57 @@ pub async fn diagnose_tracker(
 
         // 3. Проверка через настроенный External Gateway
         if let Some(ref gw_url) = auth.gateway_url {
-            diag.gateway_tested = true;
-            let gw_target = diag.search_probe_url.as_deref().unwrap_or(mirror.as_str());
-            let gw_started = Instant::now();
-            match send_via_gateway(
-                gw_url,
-                auth.gateway_token.as_deref(),
-                GatewayMethod::Get,
-                gw_target,
-                auth.cookie.as_deref(),
-                tracker.timeout_secs,
-            )
-            .await
-            {
-                Ok(gw_resp) => {
-                    diag.gateway_latency_ms = Some(gw_started.elapsed().as_millis() as u64);
-                    diag.gateway_http_status = Some(gw_resp.status.as_u16());
-                    if !gw_resp.status.is_success() {
-                        let te = classify_http_response(
+            if let Err(err) = auth.gateway_policy.authorize(gw_url) {
+                diag.gateway_error = Some(err.to_string());
+                diag.gateway_access_state = Some(AccessState::AccessDenied);
+            } else {
+                diag.gateway_tested = true;
+                let gw_target = diag.search_probe_url.as_deref().unwrap_or(mirror.as_str());
+                let gw_started = Instant::now();
+                match send_via_gateway(
+                    &auth.gateway_policy,
+                    gw_url,
+                    auth.gateway_token.as_deref(),
+                    GatewayMethod::Get,
+                    gw_target,
+                    auth.cookie.as_deref(),
+                    tracker.timeout_secs,
+                )
+                .await
+                {
+                    Ok(gw_resp) => {
+                        diag.gateway_latency_ms = Some(gw_started.elapsed().as_millis() as u64);
+                        diag.gateway_http_status = Some(gw_resp.status.as_u16());
+                        if !gw_resp.status.is_success() {
+                            let te = classify_http_response(
+                                &tracker.name,
+                                gw_resp.status,
+                                &gw_resp.headers,
+                                &gw_resp.body,
+                            );
+                            diag.gateway_access_state = Some(te.state);
+                            diag.gateway_error = Some(te.message);
+                        } else if let Some(te) = classify_html_body(
+                            &tracker.slug,
                             &tracker.name,
-                            gw_resp.status,
-                            &gw_resp.headers,
                             &gw_resp.body,
-                        );
-                        diag.gateway_access_state = Some(te.state);
-                        diag.gateway_error = Some(te.message);
-                    } else if let Some(te) = classify_html_body(
-                        &tracker.slug,
-                        &tracker.name,
-                        &gw_resp.body,
-                        tracker.requires_auth,
-                    ) {
-                        diag.gateway_access_state = Some(te.state);
-                        diag.gateway_error = Some(te.message);
-                    } else {
-                        diag.gateway_access_state = Some(AccessState::Available);
+                            tracker.requires_auth,
+                        ) {
+                            diag.gateway_access_state = Some(te.state);
+                            diag.gateway_error = Some(te.message);
+                        } else {
+                            diag.gateway_access_state = Some(AccessState::Available);
+                        }
                     }
-                }
-                Err(te) => {
-                    diag.gateway_latency_ms = Some(gw_started.elapsed().as_millis() as u64);
-                    diag.gateway_http_status = te.http_status;
-                    diag.gateway_access_state = Some(te.state);
-                    diag.gateway_error = Some(te.message);
+                    Err(te) => {
+                        diag.gateway_latency_ms = Some(gw_started.elapsed().as_millis() as u64);
+                        diag.gateway_http_status = te.http_status;
+                        diag.gateway_access_state = Some(te.state);
+                        diag.gateway_error = Some(te.message);
+                    }
                 }
             }
         }
-
         // Итоговое состояние с учётом проверки поиска
         let effective_state = diag.search_access_state.unwrap_or(diag.access_state);
         diag.recommendation = recommendation_for(

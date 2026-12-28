@@ -340,6 +340,13 @@ pub struct ProwlarrReleaseDto {
     pub metadata: Option<ReleaseMetadata>,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize)]
+pub struct GatewayStats {
+    pub gateway_attempted: bool,
+    pub gateway_succeeded: bool,
+    pub gateway_latency_ms: Option<u64>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct TrackerSearchDiagnostic {
     #[serde(default)]
@@ -357,6 +364,9 @@ pub struct TrackerSearchDiagnostic {
     pub mirror: Option<String>,
     #[serde(default)]
     pub via_gateway: bool,
+    #[serde(flatten)]
+    pub gateway: GatewayStats,
+    pub failure_stage: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Serialize)]

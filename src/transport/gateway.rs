@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -10,7 +10,7 @@ use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::security::validate_gateway_url;
+use crate::security::{GatewayPolicy, is_internal_gateway_ip};
 use crate::transport::{AccessState, TransportError};
 
 /// Метод запроса, передаваемый через внешний транспортный шлюз.
@@ -51,66 +51,26 @@ pub struct GatewayHttpResponse {
     pub user_agent: Option<String>,
 }
 
-/// DNS-резолвер для внешнего транспортного шлюза:
-/// разрешает локальные/Docker sidecar-хосты (например `gateway:8191`, `127.0.0.1`),
-/// но блокирует cloud metadata и link-local адреса (`169.254.0.0/16`, `fe80::/10`, `0.0.0.0`, `metadata.google.internal`)
-/// даже при DNS rebinding на домене шлюза.
+/// Подключение использует только проверенный набор адресов без повторного DNS-запроса.
 #[derive(Debug, Default)]
 pub struct GatewayDnsResolver;
 
-fn is_forbidden_gateway_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            v4.is_link_local() || v4.is_unspecified() || v4.is_broadcast() || v4.is_multicast()
-        }
-        IpAddr::V6(v6) => {
-            if let Some(mapped) = v6.to_ipv4_mapped() {
-                return mapped.is_link_local()
-                    || mapped.is_unspecified()
-                    || mapped.is_broadcast()
-                    || mapped.is_multicast();
-            }
-            v6.is_unspecified() || v6.is_multicast() || ((v6.segments()[0] & 0xffc0) == 0xfe80)
-        }
+fn check_gateway_addresses(addrs: &[SocketAddr]) -> std::io::Result<()> {
+    if addrs.is_empty() {
+        return Err(std::io::ErrorKind::AddrNotAvailable.into());
     }
+    if addrs.iter().any(|a| !is_internal_gateway_ip(a.ip())) {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(())
 }
 
 impl Resolve for GatewayDnsResolver {
     fn resolve(&self, name: Name) -> Resolving {
-        let host = name.as_str().to_string();
         Box::pin(async move {
-            let lower = host.trim().trim_end_matches('.').to_ascii_lowercase();
-            if lower == "metadata.google.internal" || lower == "metadata.goog" {
-                return Err(Box::new(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    format!("Gateway SSRF blocked: forbidden metadata host '{host}'"),
-                ))
-                    as Box<dyn std::error::Error + Send + Sync>);
-            }
-
             let addrs: Vec<SocketAddr> =
-                tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
-            if addrs.is_empty() {
-                return Err(Box::new(std::io::Error::new(
-                    std::io::ErrorKind::AddrNotAvailable,
-                    format!("Gateway DNS returned no addresses for '{host}'"),
-                ))
-                    as Box<dyn std::error::Error + Send + Sync>);
-            }
-
-            for addr in &addrs {
-                if is_forbidden_gateway_ip(addr.ip()) {
-                    return Err(Box::new(std::io::Error::new(
-                        std::io::ErrorKind::PermissionDenied,
-                        format!(
-                            "Gateway SSRF blocked: host '{host}' resolved to link-local/metadata IP {}",
-                            addr.ip()
-                        ),
-                    ))
-                        as Box<dyn std::error::Error + Send + Sync>);
-                }
-            }
-
+                tokio::net::lookup_host((name.as_str(), 0)).await?.collect();
+            check_gateway_addresses(&addrs)?;
             let iter: Addrs = Box::new(addrs.into_iter());
             Ok(iter)
         })
@@ -180,6 +140,7 @@ fn shared_gateway_client() -> &'static Client {
             .connect_timeout(Duration::from_secs(8))
             .pool_max_idle_per_host(8)
             .pool_idle_timeout(Duration::from_secs(60))
+            .no_proxy()
             .dns_resolver(Arc::new(GatewayDnsResolver))
             .redirect(reqwest::redirect::Policy::none())
             .user_agent(concat!("OpenStream-TWS/", env!("CARGO_PKG_VERSION")))
@@ -361,6 +322,7 @@ fn map_to_header_map(raw: Option<HashMap<String, serde_json::Value>>) -> HeaderM
 /// Выполняет DNS-проверку шлюза (блокирует link-local/metadata), фильтрацию просроченных cookies
 /// и доменную изоляцию возвращаемых cookies.
 pub async fn send_via_gateway(
+    policy: &GatewayPolicy,
     gateway_url: &str,
     gateway_token: Option<&str>,
     method: GatewayMethod,
@@ -368,7 +330,7 @@ pub async fn send_via_gateway(
     cookie: Option<&str>,
     timeout_secs: u64,
 ) -> Result<GatewayHttpResponse, TransportError> {
-    let clean_gw = validate_gateway_url(gateway_url).map_err(|e| {
+    let clean_gw = policy.authorize(gateway_url).map_err(|e| {
         TransportError::new(
             AccessState::NetworkError,
             format!("Invalid external gateway URL: {e}"),
@@ -396,12 +358,13 @@ pub async fn send_via_gateway(
         .json(&payload);
 
     if let Some(tok) = gateway_token.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Ok(auth_val) = HeaderValue::from_str(&format!("Bearer {tok}")) {
-            req = req.header(AUTHORIZATION, auth_val);
-        }
-        if let Ok(gw_val) = HeaderValue::from_str(tok) {
-            req = req.header("x-gateway-token", gw_val);
-        }
+        let invalid =
+            |_| TransportError::new(AccessState::NetworkError, "Некорректный токен шлюза");
+        let auth_val = HeaderValue::from_str(&format!("Bearer {tok}")).map_err(invalid)?;
+        let gw_val = HeaderValue::from_str(tok).map_err(invalid)?;
+        req = req
+            .header(AUTHORIZATION, auth_val)
+            .header("x-gateway-token", gw_val);
     }
 
     let resp = req
@@ -599,7 +562,20 @@ mod tests {
         });
 
         let gw_url = format!("http://{addr}/v1");
+        let blocked = send_via_gateway(
+            &GatewayPolicy::default(),
+            &gw_url,
+            Some("revoked"),
+            GatewayMethod::Get,
+            "https://example.org",
+            Some("sid=fixture"),
+            5,
+        )
+        .await
+        .unwrap_err();
+        assert!(blocked.message.contains("TWS_TRUSTED_GATEWAY_URLS"));
         let res = send_via_gateway(
+            &GatewayPolicy::parse(&gw_url).unwrap(),
             &gw_url,
             Some("secret-gw-tok"),
             GatewayMethod::Get,
@@ -627,6 +603,7 @@ mod tests {
         );
 
         let post_res = send_via_gateway(
+            &GatewayPolicy::parse(&gw_url).unwrap(),
             &gw_url,
             Some("secret-gw-tok"),
             GatewayMethod::PostForm("nm=dune&o=1".to_string()),
@@ -645,9 +622,26 @@ mod tests {
         server.abort();
     }
 
+    #[test]
+    fn rejects_empty_or_mixed_gateway_dns_answers() {
+        assert!(check_gateway_addresses(&[]).is_err());
+        let local = "10.0.0.2:80".parse().unwrap();
+        assert!(check_gateway_addresses(&[local, "[fd00::1]:80".parse().unwrap()]).is_ok());
+        for addr in [
+            "8.8.8.8:80",
+            "169.254.169.254:80",
+            "[::ffff:8.8.8.8]:80",
+            "[fe80::1]:80",
+            "[::]:80",
+        ] {
+            assert!(check_gateway_addresses(&[local, addr.parse().unwrap()]).is_err());
+        }
+    }
+
     #[tokio::test]
     async fn blocks_cloud_metadata_gateway_url() {
         let err = send_via_gateway(
+            &GatewayPolicy::default(),
             "http://169.254.169.254/latest/meta-data",
             None,
             GatewayMethod::Get,

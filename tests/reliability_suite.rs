@@ -429,6 +429,10 @@ async fn external_gateway_ua_handoff_and_unavailable_gateway_handling() {
         None,
         Some(format!("http://{addr}/flaresolverr/v1")),
         None,
+    )
+    .with_gateway_policy(
+        openstream_tws::security::GatewayPolicy::parse(&format!("http://{addr}/flaresolverr/v1"))
+            .unwrap(),
     );
 
     let client = reqwest::Client::new();
@@ -460,6 +464,9 @@ async fn external_gateway_ua_handoff_and_unavailable_gateway_handling() {
         None,
         Some("http://127.0.0.1:1/v1".to_string()),
         None,
+    )
+    .with_gateway_policy(
+        openstream_tws::security::GatewayPolicy::parse("http://127.0.0.1:1/v1").unwrap(),
     );
     let err = transport_get_html(
         &client,
@@ -547,6 +554,12 @@ async fn kinozal_keeps_search_denial_separate_from_home_and_gateway_errors() {
         None,
         cfg.external_gateway_url.clone(),
         None,
+    )
+    .with_gateway_policy(
+        openstream_tws::security::GatewayPolicy::parse(
+            cfg.external_gateway_url.as_deref().unwrap(),
+        )
+        .unwrap(),
     );
     let report = diagnose_tracker(&client, &cfg, &auth).await;
     let m = &report.mirrors[0];

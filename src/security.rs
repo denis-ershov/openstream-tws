@@ -272,63 +272,84 @@ pub fn validate_proxy_url(raw: &str) -> anyhow::Result<String> {
     Ok(trimmed.to_string())
 }
 
-/// Валидация URL внешнего транспортного шлюза (`http` / `https`).
-/// Разрешает локальные и Docker sidecar-шлюзы (например, `http://gateway:8191/v1`),
-/// но блокирует cloud metadata и link-local адреса.
-pub fn validate_gateway_url(raw: &str) -> anyhow::Result<String> {
-    let trimmed = raw.trim().trim_end_matches('/');
-    let parsed = Url::parse(trimmed)
-        .map_err(|_| anyhow::anyhow!("Некорректный URL внешнего шлюза: {trimmed}"))?;
-    match parsed.scheme() {
-        "http" | "https" => {}
-        s => anyhow::bail!("Недопустимая схема внешнего шлюза '{s}' (разрешены только http/https)"),
-    }
-    let Some(host) = parsed.host_str() else {
-        anyhow::bail!("В URL внешнего шлюза отсутствует хост");
-    };
-    let host_lower = host.trim().trim_end_matches('.').to_ascii_lowercase();
-    if host_lower == "metadata.google.internal" || host_lower == "metadata.goog" {
-        anyhow::bail!("Запрещённый metadata-хост в URL внешнего шлюза: {host}");
-    }
-    if let Ok(ip) = host_lower.trim_matches(&['[', ']'][..]).parse::<IpAddr>() {
-        let is_link_local = match ip {
-            IpAddr::V4(v4) => v4.is_link_local() || v4.is_unspecified() || v4.is_broadcast(),
-            IpAddr::V6(v6) => {
-                v6.is_unspecified()
-                    || ((v6.segments()[0] & 0xffc0) == 0xfe80)
-                    || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_link_local())
-            }
-        };
-        if is_link_local {
-            anyhow::bail!("Link-local / metadata IP запрещён в URL внешнего шлюза: {ip}");
+/// Один фильтр для IP в URL и всех адресов, полученных при подключении.
+pub(crate) fn is_internal_gateway_ip(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => v4.is_private() || v4.is_loopback(),
+        // Адрес метаданных EC2 также входит в диапазон ULA.
+        IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || (v6.is_unique_local() && v6.segments() != [0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254])
         }
     }
-    Ok(trimmed.to_string())
 }
 
-/// Доверенный внутренний URL шлюза: loopback / приватный IP, `localhost`
-/// или односегментное имя Docker-sidecar (`gateway`, `flaresolverr-<uuid>`).
-/// Только для таких шлюзов разрешена смена `external_gateway_url` при
-/// сохранённых реквизитах трекера: публичный FQDN по-прежнему требует
-/// сначала очистить реквизиты, чтобы сессионные cookie не ушли наружу.
-pub fn is_internal_gateway_url(raw: &str) -> bool {
-    let Ok(parsed) = Url::parse(raw.trim()) else {
-        return false;
-    };
-    let Some(host) = parsed.host_str() else {
-        return false;
-    };
-    let host_lower = host.trim().trim_end_matches('.').to_ascii_lowercase();
-    if host_lower == "metadata.google.internal" || host_lower == "metadata.goog" {
-        return false;
+/// Проверяет формат адреса. Доверие определяет только GatewayPolicy.
+pub fn validate_gateway_url(raw: &str) -> anyhow::Result<String> {
+    let raw = raw.trim();
+    let invalid = "Недопустимый URL внутреннего шлюза";
+    anyhow::ensure!(
+        !raw.contains(['\\', '@', '%'])
+            && !raw.chars().any(|c| c.is_control() || c.is_whitespace()),
+        invalid
+    );
+    let parsed = Url::parse(raw).map_err(|_| anyhow::anyhow!(invalid))?;
+    let authority = raw
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or_default();
+    anyhow::ensure!(
+        matches!(parsed.scheme(), "http" | "https")
+            && !authority.is_empty()
+            && !authority.starts_with('/')
+            && parsed.port() != Some(0)
+            && parsed.query().is_none()
+            && parsed.fragment().is_none()
+            && !authority.split('/').any(|p| matches!(p, "." | "..")),
+        invalid
+    );
+    let host = parsed.host_str().ok_or_else(|| anyhow::anyhow!(invalid))?;
+    if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
+        anyhow::ensure!(is_internal_gateway_ip(ip), invalid);
+    } else {
+        anyhow::ensure!(
+            !host.contains('.')
+                && !host.starts_with('-')
+                && !host.ends_with('-')
+                && host.len() <= 63
+                && host
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_'),
+            invalid
+        );
     }
-    if let Ok(ip) = host_lower.trim_matches(&['[', ']'][..]).parse::<IpAddr>() {
-        return match ip {
-            IpAddr::V4(v4) => v4.is_loopback() || v4.is_private(),
-            IpAddr::V6(v6) => v6.is_loopback() || (v6.segments()[0] & 0xfe00) == 0xfc00,
-        };
+    Ok(parsed.as_str().trim_end_matches('/').to_owned())
+}
+
+/// Список задаёт оператор при запуске. Настройки трекера не могут расширить его.
+#[derive(Clone, Debug, Default)]
+pub struct GatewayPolicy(std::sync::Arc<std::collections::HashSet<String>>);
+
+impl GatewayPolicy {
+    pub fn parse(raw: &str) -> anyhow::Result<Self> {
+        if raw.trim().is_empty() {
+            return Ok(Self::default());
+        }
+        let urls = raw
+            .split(',')
+            .map(validate_gateway_url)
+            .collect::<anyhow::Result<_>>()?;
+        Ok(Self(std::sync::Arc::new(urls)))
     }
-    host_lower == "localhost" || host_lower.ends_with(".localhost") || !host_lower.contains('.')
+
+    pub fn authorize(&self, raw: &str) -> anyhow::Result<String> {
+        let url = validate_gateway_url(raw)?;
+        anyhow::ensure!(
+            self.0.contains(&url),
+            "Шлюз не разрешён в TWS_TRUSTED_GATEWAY_URLS"
+        );
+        Ok(url)
+    }
 }
 
 pub fn is_private_or_loopback_ip(ip: IpAddr) -> bool {
@@ -510,18 +531,40 @@ mod tests {
     }
 
     #[test]
-    fn recognizes_internal_gateway_urls() {
-        assert!(is_internal_gateway_url(
-            "http://flaresolverr-xxpvv9gl7nviosmpqkplh9nd:8191/v1"
-        ));
-        assert!(is_internal_gateway_url("http://gateway:8191/v1"));
-        assert!(is_internal_gateway_url("http://127.0.0.1:8191/v1"));
-        assert!(is_internal_gateway_url("http://10.0.1.9:8191/v1"));
-        assert!(is_internal_gateway_url("http://[::1]:8191/v1"));
-        assert!(!is_internal_gateway_url("https://gw.example.com/v1"));
-        assert!(!is_internal_gateway_url("http://8.8.8.8:8191/v1"));
-        assert!(!is_internal_gateway_url("http://169.254.169.254/v1"));
-        assert!(!is_internal_gateway_url("not-a-url"));
+    fn gateway_policy_requires_an_explicit_endpoint() {
+        let raw = "http://gateway:8191/v1";
+        assert!(GatewayPolicy::default().authorize(raw).is_err());
+        let policy = GatewayPolicy::parse("http://GATEWAY:8191/v1/, https://[::1]:443/v1").unwrap();
+        assert_eq!(policy.authorize(raw).unwrap(), raw);
+        assert!(policy.authorize("https://[::1]/v1").is_ok());
+        for url in [
+            "http://other:8191/v1",
+            "http://gateway:8191/v2",
+            "http://gateway/v1",
+            "https://gateway:8191/v1",
+            "http://10.1.2.3/v1",
+        ] {
+            assert!(policy.authorize(url).is_err());
+            assert!(GatewayPolicy::parse(url).is_ok());
+        }
+        for url in [
+            "http://user:secret@gateway",
+            "https://gw.example.com",
+            "http://8.8.8.8",
+            "http://169.254.169.254",
+            "http://[::ffff:169.254.169.254]",
+            "http://[fe80::1]",
+            "http://[fd00:ec2::254]",
+            "http://gateway:0",
+            "http://gateway?secret",
+            "http://gateway#secret",
+            "http://gateway/a/../b",
+            "file:///tmp",
+            "",
+        ] {
+            let err = GatewayPolicy::parse(&format!("{raw},{url}")).unwrap_err();
+            assert!(!err.to_string().contains("secret"));
+        }
     }
 
     #[test]

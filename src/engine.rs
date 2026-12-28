@@ -18,7 +18,8 @@ use crate::models::{
 use crate::storage::StateStore;
 use crate::trackers::declarative::DeclarativeTrackerSpec;
 use crate::trackers::{
-    TrackerAuthContext, adapter_for_slug, capabilities_for_slug, ensure_allowed_download_host,
+    TrackerAdapter, TrackerAuthContext, adapter_for_slug, capabilities_for_slug,
+    ensure_allowed_download_host,
 };
 use crate::transport::{
     AccessState, ClientPool, TrackerDiagnosticReport, TransportError,
@@ -507,7 +508,7 @@ impl SearchEngine {
                         for (id, (slug, name)) in pending_meta.drain() {
                             let diag = TrackerSearchDiagnostic {
                                 skipped: false,
-                    indexer_id: id,
+                                indexer_id: id,
                                 slug,
                                 name,
                                 ok: false,
@@ -518,6 +519,8 @@ impl SearchEngine {
                                 error: Some(format!("Search deadline exceeded ({deadline_ms}ms)")),
                                 mirror: None,
                                 via_gateway: false,
+                                gateway: Default::default(),
+                                failure_stage: Some("deadline"),
                             };
                             let _ = tx.send(StreamSearchEvent::Tracker { diagnostic: diag, releases: Vec::new() }).await;
                         }
@@ -590,7 +593,7 @@ impl SearchEngine {
                     match maybe_res {
                         Some(Ok((mut items, diag))) => {
                             partial |= !diag.ok;
-                                pending_meta.remove(&diag.indexer_id);
+                            pending_meta.remove(&diag.indexer_id);
                             releases.append(&mut items);
                             diagnostics.push(diag);
                         }
@@ -613,7 +616,7 @@ impl SearchEngine {
                         .await;
                         diagnostics.push(TrackerSearchDiagnostic {
                             skipped: false,
-                    indexer_id: id,
+                            indexer_id: id,
                             slug,
                             name,
                             ok: false,
@@ -624,6 +627,8 @@ impl SearchEngine {
                             error: Some(msg),
                             mirror: None,
                             via_gateway: false,
+                            gateway: Default::default(),
+                            failure_stage: Some("deadline"),
                         });
                     }
                     break;
@@ -701,6 +706,8 @@ impl SearchEngine {
                     error: Some(err_msg),
                     mirror: None,
                     via_gateway: false,
+                    gateway: Default::default(),
+                    failure_stage: Some("cooldown"),
                 },
             );
         }
@@ -728,6 +735,8 @@ impl SearchEngine {
                     error: Some("No adapter registered".to_string()),
                     mirror: None,
                     via_gateway: false,
+                    gateway: Default::default(),
+                    failure_stage: Some("adapter"),
                 },
             );
         };
@@ -755,6 +764,8 @@ impl SearchEngine {
                         error: Some(te.message),
                         mirror: None,
                         via_gateway: false,
+                        gateway: Default::default(),
+                        failure_stage: Some("client"),
                     },
                 );
             }
@@ -763,6 +774,7 @@ impl SearchEngine {
         let mut auth = self.build_auth_context(&tracker);
         auth.deadline = Some(search_started + self.search_deadline);
         let mut best_err = TransportError::new(AccessState::NetworkError, "No mirrors configured");
+        let mut failure_stage = "search";
         let mut best_mirror: Option<String> = tracker.mirrors.first().cloned();
         let mut relogin_attempted = false;
 
@@ -772,6 +784,7 @@ impl SearchEngine {
                 && auth.cookie.is_none()
                 && (auth.username.is_none() || auth.password.is_none())
             {
+                failure_stage = "login";
                 best_err =
                     TransportError::new(AccessState::AuthenticationRequired, "Требуется вход");
                 break;
@@ -782,9 +795,10 @@ impl SearchEngine {
                 && auth.password.is_some()
             {
                 relogin_attempted = true;
-                self.acquire_rate_limit(tracker.id, tracker.rate_limit_per_min)
-                    .await;
-                match adapter.login(&client, mirror, &auth).await {
+                match self
+                    .login_once(adapter.as_ref(), &client, mirror, &tracker, &auth)
+                    .await
+                {
                     Ok(Some(cookie)) => {
                         auth.cookie = Some(cookie.clone());
                         let _ = self
@@ -796,6 +810,7 @@ impl SearchEngine {
                     Err(err) => {
                         let te = TransportError::from_anyhow(&err);
                         if te.state.diagnostic_priority() >= best_err.state.diagnostic_priority() {
+                            failure_stage = "login";
                             best_err = te;
                             best_mirror = Some(mirror.clone());
                         }
@@ -807,6 +822,7 @@ impl SearchEngine {
             // Per-HTTP-request rate limiting перед каждым поисковым запросом к зеркалу
             self.acquire_rate_limit(tracker.id, tracker.rate_limit_per_min)
                 .await;
+            let mut stage = "search";
             let mut attempt_res = adapter.search(&client, mirror, &tracker, &auth, req).await;
 
             // Автоматический 1× re-login при протухшей сессии (SessionExpired)
@@ -820,9 +836,10 @@ impl SearchEngine {
                 {
                     relogin_attempted = true;
 
-                    self.acquire_rate_limit(tracker.id, tracker.rate_limit_per_min)
-                        .await;
-                    match adapter.login(&client, mirror, &auth).await {
+                    match self
+                        .login_once(adapter.as_ref(), &client, mirror, &tracker, &auth)
+                        .await
+                    {
                         Ok(Some(new_cookie)) => {
                             auth.cookie = Some(new_cookie.clone());
                             let _ = self
@@ -842,6 +859,7 @@ impl SearchEngine {
                         }
                         Ok(None) => {}
                         Err(login_err) => {
+                            stage = "login";
                             attempt_res = Err(login_err);
                         }
                     }
@@ -883,6 +901,8 @@ impl SearchEngine {
                             error: None,
                             mirror: Some(mirror.clone()),
                             via_gateway: used_gw,
+                            gateway: auth.gateway_stats(),
+                            failure_stage: None,
                         },
                     );
                 }
@@ -892,6 +912,7 @@ impl SearchEngine {
                     if best_err.message == "No mirrors configured"
                         || te.state.diagnostic_priority() > best_err.state.diagnostic_priority()
                     {
+                        failure_stage = stage;
                         best_err = te.clone();
                         best_mirror = Some(mirror.clone());
                     }
@@ -928,6 +949,8 @@ impl SearchEngine {
                 error: Some(best_err.message),
                 mirror: best_mirror,
                 via_gateway: auth.used_gateway(),
+                gateway: auth.gateway_stats(),
+                failure_stage: Some(failure_stage),
             },
         )
     }
@@ -961,6 +984,8 @@ impl SearchEngine {
                     error: Some(format!("Tracker in cooldown ({remaining_secs}s)")),
                     mirror: None,
                     via_gateway: false,
+                    gateway: Default::default(),
+                    failure_stage: Some("cooldown"),
                 },
                 pages_scanned: 0,
                 gap_detected: false,
@@ -990,6 +1015,8 @@ impl SearchEngine {
                     error: Some("No adapter registered".to_string()),
                     mirror: None,
                     via_gateway: false,
+                    gateway: Default::default(),
+                    failure_stage: Some("adapter"),
                 },
                 pages_scanned: 0,
                 gap_detected: false,
@@ -1019,6 +1046,8 @@ impl SearchEngine {
                         error: Some(te.message),
                         mirror: None,
                         via_gateway: false,
+                        gateway: Default::default(),
+                        failure_stage: Some("client"),
                     },
                     pages_scanned: 0,
                     gap_detected: false,
@@ -1028,6 +1057,7 @@ impl SearchEngine {
 
         let mut auth = self.build_auth_context(&tracker);
         let mut best_err = TransportError::new(AccessState::NetworkError, "No mirrors configured");
+        let mut failure_stage = "feed";
         let mut best_mirror: Option<String> = tracker.mirrors.first().cloned();
         let mut relogin_attempted = false;
 
@@ -1036,6 +1066,7 @@ impl SearchEngine {
                 && auth.cookie.is_none()
                 && (auth.username.is_none() || auth.password.is_none())
             {
+                failure_stage = "login";
                 best_err =
                     TransportError::new(AccessState::AuthenticationRequired, "Требуется вход");
                 break;
@@ -1046,9 +1077,10 @@ impl SearchEngine {
                 && auth.password.is_some()
             {
                 relogin_attempted = true;
-                self.acquire_rate_limit(tracker.id, tracker.rate_limit_per_min)
-                    .await;
-                match adapter.login(&client, mirror, &auth).await {
+                match self
+                    .login_once(adapter.as_ref(), &client, mirror, &tracker, &auth)
+                    .await
+                {
                     Ok(Some(cookie)) => {
                         auth.cookie = Some(cookie.clone());
                         let _ = self
@@ -1058,6 +1090,7 @@ impl SearchEngine {
                     }
                     Ok(None) => {}
                     Err(err) => {
+                        failure_stage = "login";
                         best_err = TransportError::from_anyhow(&err);
                         best_mirror = Some(mirror.clone());
                         break;
@@ -1067,6 +1100,7 @@ impl SearchEngine {
 
             self.acquire_rate_limit(tracker.id, tracker.rate_limit_per_min)
                 .await;
+            let mut stage = "feed";
             let mut page0_res = adapter
                 .fetch_latest_page(&client, mirror, &tracker, &auth, 0, per_page_limit)
                 .await;
@@ -1081,19 +1115,34 @@ impl SearchEngine {
                 {
                     relogin_attempted = true;
 
-                    self.acquire_rate_limit(tracker.id, tracker.rate_limit_per_min)
-                        .await;
-                    if let Ok(Some(new_cookie)) = adapter.login(&client, mirror, &auth).await {
-                        auth.cookie = Some(new_cookie.clone());
-                        let _ = self
-                            .store
-                            .save_session(&tracker, &new_cookie, None, false)
-                            .await;
-                        self.acquire_rate_limit(tracker.id, tracker.rate_limit_per_min)
-                            .await;
-                        page0_res = adapter
-                            .fetch_latest_page(&client, mirror, &tracker, &auth, 0, per_page_limit)
-                            .await;
+                    match self
+                        .login_once(adapter.as_ref(), &client, mirror, &tracker, &auth)
+                        .await
+                    {
+                        Ok(Some(new_cookie)) => {
+                            auth.cookie = Some(new_cookie.clone());
+                            let _ = self
+                                .store
+                                .save_session(&tracker, &new_cookie, None, false)
+                                .await;
+                            self.acquire_rate_limit(tracker.id, tracker.rate_limit_per_min)
+                                .await;
+                            page0_res = adapter
+                                .fetch_latest_page(
+                                    &client,
+                                    mirror,
+                                    &tracker,
+                                    &auth,
+                                    0,
+                                    per_page_limit,
+                                )
+                                .await;
+                        }
+                        Ok(None) => {}
+                        Err(err) => {
+                            stage = "login";
+                            page0_res = Err(err);
+                        }
                     }
                 }
             }
@@ -1191,6 +1240,8 @@ impl SearchEngine {
                             error: page_error.map(|e| e.message),
                             mirror: Some(mirror.clone()),
                             via_gateway: used_gw,
+                            gateway: auth.gateway_stats(),
+                            failure_stage: gap_detected.then_some("feed"),
                         },
                         pages_scanned,
                         gap_detected,
@@ -1201,6 +1252,7 @@ impl SearchEngine {
                     if best_err.message == "No mirrors configured"
                         || te.state.diagnostic_priority() > best_err.state.diagnostic_priority()
                     {
+                        failure_stage = stage;
                         best_err = te.clone();
                         best_mirror = Some(mirror.clone());
                     }
@@ -1229,6 +1281,8 @@ impl SearchEngine {
                 error: Some(best_err.message),
                 mirror: best_mirror,
                 via_gateway: auth.used_gateway(),
+                gateway: auth.gateway_stats(),
+                failure_stage: Some(failure_stage),
             },
             pages_scanned: 0,
             gap_detected: false,
@@ -1254,9 +1308,10 @@ impl SearchEngine {
 
         let mut last_err = anyhow::anyhow!("No mirrors configured");
         for mirror in tracker.permitted_mirrors() {
-            self.acquire_rate_limit(tracker.id, tracker.rate_limit_per_min)
-                .await;
-            match adapter.login(&client, mirror, &auth).await {
+            match self
+                .login_once(adapter.as_ref(), &client, mirror, &tracker, &auth)
+                .await
+            {
                 Ok(Some(cookie)) => {
                     self.store
                         .save_session(&tracker, &cookie, None, true)
@@ -1265,9 +1320,6 @@ impl SearchEngine {
                     self.push_log("info", &tracker.slug, format!("Relogin OK via {mirror}"))
                         .await;
                     return Ok(mirror.clone());
-                }
-                Ok(None) if tracker.requires_auth => {
-                    last_err = anyhow::anyhow!("Сессия не подтверждена");
                 }
                 Ok(None) => {
                     self.reset_circuit(tracker.id).await;
@@ -1327,6 +1379,45 @@ impl SearchEngine {
         adapter.download(&client, base, &auth, target).await
     }
 
+    /// Одна попытка входа. Ограничение частоты и запрос входят в бюджет поиска.
+    async fn login_once(
+        &self,
+        adapter: &dyn TrackerAdapter,
+        client: &reqwest::Client,
+        mirror: &str,
+        tracker: &TrackerConfig,
+        auth: &TrackerAuthContext,
+    ) -> anyhow::Result<Option<String>> {
+        let timeout =
+            || TransportError::new(AccessState::NetworkError, "Истёк срок входа на трекер");
+        let attempt = async {
+            self.acquire_rate_limit(tracker.id, tracker.rate_limit_per_min)
+                .await;
+            adapter.login(client, mirror, auth).await
+        };
+        let cookie = if let Some(deadline) = auth.deadline {
+            let budget = deadline
+                .saturating_duration_since(Instant::now())
+                .saturating_sub(Duration::from_millis(100));
+            if budget.is_zero() {
+                return Err(timeout().into());
+            }
+            tokio::time::timeout(budget, attempt)
+                .await
+                .map_err(|_| timeout())??
+        } else {
+            attempt.await?
+        };
+        if tracker.requires_auth && cookie.as_deref().is_none_or(|v| v.trim().is_empty()) {
+            return Err(TransportError::new(
+                AccessState::AuthenticationRequired,
+                "Сессия не подтверждена",
+            )
+            .into());
+        }
+        Ok(cookie)
+    }
+
     fn build_auth_context(&self, tracker: &TrackerConfig) -> TrackerAuthContext {
         let manual_cookie = self.store.decrypt_opt(&tracker.cookie_enc);
         let session_cookie = self.store.decrypt_opt(&tracker.session_cookie_enc);
@@ -1336,9 +1427,13 @@ impl SearchEngine {
             self.store.decrypt_opt(&tracker.password_enc),
             manual_cookie.or(session_cookie),
             tracker.session_user_agent.clone(),
-            tracker.external_gateway_url.clone(),
+            // При повреждённом токене нельзя молча отправлять запрос без авторизации.
+            tracker.external_gateway_url.clone().filter(|_| {
+                tracker.external_gateway_token_enc.is_none() || gateway_token.is_some()
+            }),
             gateway_token,
         )
+        .with_gateway_policy(self.store.gateway_policy.clone())
     }
 
     async fn active_cooldown(&self, tracker_id: u32) -> Option<(AccessState, u64)> {
@@ -1566,6 +1661,60 @@ mod tests {
             4,
         ));
         (engine, dir)
+    }
+
+    #[tokio::test]
+    async fn missing_credentials_are_reported_as_login_failure() {
+        let (engine, dir) = test_engine();
+        let report = engine.probe_tracker_search(4, "fixture", true).await;
+        let diag = &report.diagnostics[0];
+        assert!(!diag.ok);
+        assert_eq!(diag.failure_stage, Some("login"));
+        assert_eq!(diag.access_state, AccessState::AuthenticationRequired);
+        let json = serde_json::to_value(diag).unwrap();
+        assert_eq!(json["gateway_attempted"], false);
+        assert_eq!(json["gateway_succeeded"], false);
+        assert!(json["gateway_latency_ms"].is_null());
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn expired_login_budget_skips_adapter_and_empty_session_fails_closed() {
+        let (engine, dir) = test_engine();
+        let tracker = engine.store.get_tracker_by_id(4).await.unwrap();
+        let adapter = adapter_for_slug("rutor", &HashMap::new()).unwrap();
+        let client = reqwest::Client::new();
+        let mut auth = engine.build_auth_context(&tracker);
+        auth.deadline = Some(Instant::now());
+        let err = engine
+            .login_once(
+                adapter.as_ref(),
+                &client,
+                "http://localhost",
+                &tracker,
+                &auth,
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("Истёк срок входа"));
+        auth.deadline = None;
+        let err = engine
+            .login_once(
+                adapter.as_ref(),
+                &client,
+                "http://localhost",
+                &tracker,
+                &auth,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            TransportError::from_anyhow(&err).state,
+            AccessState::AuthenticationRequired
+        );
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

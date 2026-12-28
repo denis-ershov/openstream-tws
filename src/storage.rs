@@ -17,6 +17,7 @@ struct CachedKeyMeta {
 }
 
 pub struct StateStore {
+    pub(crate) gateway_policy: crate::security::GatewayPolicy,
     path: PathBuf,
     secret_box: SecretBox,
     inner: RwLock<PersistedState>,
@@ -27,6 +28,11 @@ pub struct StateStore {
 }
 
 impl StateStore {
+    pub fn with_gateway_policy(mut self, policy: crate::security::GatewayPolicy) -> Self {
+        self.gateway_policy = policy;
+        self
+    }
+
     pub fn load_or_init(
         data_dir: &Path,
         master_key: &str,
@@ -119,6 +125,7 @@ impl StateStore {
         Self::write_atomic(&path, &state, &secret_box)?;
         let (index, last_used) = build_key_index(&state.api_keys, &secret_box);
         let store = Self {
+            gateway_policy: Default::default(),
             path,
             secret_box,
             inner: RwLock::new(state),

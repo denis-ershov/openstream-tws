@@ -8,10 +8,10 @@ pub mod rutracker;
 pub mod selezen;
 pub mod torrentby;
 
+use crate::models::GatewayStats;
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use reqwest::header::{
@@ -43,11 +43,12 @@ pub struct TrackerAuthContext {
     pub password: Option<String>,
     pub cookie: Option<String>,
     pub user_agent: Option<String>,
+    pub(crate) gateway_policy: crate::security::GatewayPolicy,
     pub gateway_url: Option<String>,
     pub gateway_token: Option<String>,
     refreshed_cookie: Arc<StdMutex<Option<String>>>,
     refreshed_user_agent: Arc<StdMutex<Option<String>>>,
-    used_gateway: Arc<AtomicBool>,
+    gateway_stats: Arc<StdMutex<GatewayStats>>,
 }
 
 impl TrackerAuthContext {
@@ -75,11 +76,12 @@ impl TrackerAuthContext {
             password,
             cookie,
             user_agent: user_agent.filter(|s| !s.trim().is_empty()),
+            gateway_policy: Default::default(),
             gateway_url: gateway_url.filter(|s| !s.trim().is_empty()),
             gateway_token: gateway_token.filter(|s| !s.trim().is_empty()),
             refreshed_cookie: Arc::new(StdMutex::new(None)),
             refreshed_user_agent: Arc::new(StdMutex::new(None)),
-            used_gateway: Arc::new(AtomicBool::new(false)),
+            gateway_stats: Default::default(),
         }
     }
 
@@ -113,12 +115,24 @@ impl TrackerAuthContext {
             .and_then(|mut guard| guard.take())
     }
 
-    pub fn mark_used_gateway(&self) {
-        self.used_gateway.store(true, Ordering::Relaxed);
+    pub fn with_gateway_policy(mut self, policy: crate::security::GatewayPolicy) -> Self {
+        self.gateway_policy = policy;
+        self
+    }
+
+    fn record_gateway(&self, elapsed: std::time::Duration, succeeded: bool) {
+        let mut stats = self.gateway_stats.lock().unwrap_or_else(|e| e.into_inner());
+        stats.gateway_attempted = true;
+        stats.gateway_succeeded |= succeeded;
+        *stats.gateway_latency_ms.get_or_insert(0) += elapsed.as_millis() as u64;
+    }
+
+    pub fn gateway_stats(&self) -> GatewayStats {
+        *self.gateway_stats.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn used_gateway(&self) -> bool {
-        self.used_gateway.load(Ordering::Relaxed)
+        self.gateway_stats().gateway_succeeded
     }
 }
 
@@ -323,7 +337,13 @@ async fn checked_fallback(
             .push_str(" · недостаточно времени для проверки шлюза");
         return Err(direct.into());
     }
+    if let Err(err) = auth.gateway_policy.authorize(gateway) {
+        direct.message.push_str(&format!(" · шлюз: {err}"));
+        return Err(direct.into());
+    }
+    let started = std::time::Instant::now();
     let request = send_via_gateway(
+        &auth.gateway_policy,
         gateway,
         auth.gateway_token.as_deref(),
         method,
@@ -345,11 +365,15 @@ async fn checked_fallback(
     };
     let failure = match response {
         Ok(gw) => match validate_gateway_html(gw, cfg, auth) {
-            Ok(html) => return Ok(html),
+            Ok(html) => {
+                auth.record_gateway(started.elapsed(), true);
+                return Ok(html);
+            }
             Err(err) => TransportError::from_anyhow(&err),
         },
         Err(err) => err,
     };
+    auth.record_gateway(started.elapsed(), false);
     direct
         .message
         .push_str(&format!(" · шлюз: {}", failure.message));
@@ -372,7 +396,6 @@ fn validate_gateway_html(
     if let Some(err) = classify_html_body(&cfg.slug, &cfg.name, &gw.body, cfg.requires_auth) {
         return Err(err.into());
     }
-    auth.mark_used_gateway();
     if let Some(fresh_cookie) = gw.cookies {
         auth.record_refreshed_cookie(fresh_cookie);
     }
@@ -718,6 +741,83 @@ pub fn infer_video_categories(title: &str) -> Vec<u32> {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn failed_gateway_attempt_is_distinct_from_no_attempt() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/gateway", listener.local_addr().unwrap());
+        let app = axum::Router::new().route(
+            "/gateway",
+            axum::routing::post(|| async { axum::http::StatusCode::INTERNAL_SERVER_ERROR }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let cfg = crate::storage::default_trackers(5).remove(0);
+        let mut auth = TrackerAuthContext::new(None, None, None, Some(endpoint.clone()), None);
+        for allowed in [false, true] {
+            if allowed {
+                auth = auth
+                    .with_gateway_policy(crate::security::GatewayPolicy::parse(&endpoint).unwrap());
+            }
+            let err = TransportError::new(AccessState::NetworkError, "Ошибка сети");
+            assert!(
+                checked_fallback(
+                    &endpoint,
+                    GatewayMethod::Get,
+                    "https://example.org",
+                    &cfg,
+                    &auth,
+                    err
+                )
+                .await
+                .is_err()
+            );
+            let stats = auth.gateway_stats();
+            assert_eq!(stats.gateway_attempted, allowed);
+            assert_eq!(stats.gateway_latency_ms.is_some(), allowed);
+            assert!(!stats.gateway_succeeded && !auth.used_gateway());
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn password_logins_ignore_old_cookie_and_reject_unconfirmed_sessions() {
+        use axum::{Router, http::StatusCode, routing::post};
+        let login = |headers: axum::http::HeaderMap| async move {
+            if headers.contains_key("cookie") {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    [("set-cookie", "unexpected=1")],
+                    "stale",
+                );
+            }
+            (StatusCode::OK, [("set-cookie", "lang=ru")], "guest")
+        };
+        let app = Router::new()
+            .route("/takelogin.php", post(login))
+            .route("/forum/login.php", post(login));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let auth = TrackerAuthContext::new(
+            Some("test".into()),
+            Some("test".into()),
+            Some("old=fixture".into()),
+            None,
+            None,
+        );
+        for slug in ["kinozal", "rutracker"] {
+            let adapter = adapter_for_slug(slug, &HashMap::new()).unwrap();
+            let err = adapter
+                .login(&Client::new(), &base, &auth)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                TransportError::from_anyhow(&err).state,
+                AccessState::AuthenticationRequired
+            );
+        }
+        server.abort();
+    }
+
     #[test]
     fn parses_ru_and_en_sizes() {
         assert_eq!(
@@ -789,6 +889,9 @@ mod tests {
             None,
             Some(format!("http://{addr}/gateway/v1")),
             Some("tok".to_string()),
+        )
+        .with_gateway_policy(
+            crate::security::GatewayPolicy::parse(&format!("http://{addr}/gateway/v1")).unwrap(),
         );
 
         let client = Client::new();
@@ -804,6 +907,9 @@ mod tests {
 
         assert!(html.contains("Release OK"));
         assert!(auth.used_gateway());
+        let stats = auth.gateway_stats();
+        assert!(stats.gateway_attempted && stats.gateway_succeeded);
+        assert!(stats.gateway_latency_ms.is_some());
         assert_eq!(
             auth.take_refreshed_cookie().as_deref(),
             Some("cf_clearance=gw_cookie_ok")
