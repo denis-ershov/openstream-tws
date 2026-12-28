@@ -224,7 +224,7 @@ pub struct AutoTestConfig {
 impl Default for AutoTestConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: false,
             interval_mins: 30,
             mode: "search".to_string(),
             test_query: "2026".to_string(),

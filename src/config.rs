@@ -20,7 +20,7 @@ pub struct AppConfig {
     pub default_timeout_secs: u64,
     pub search_deadline_ms: u64,
     pub search_max_concurrency: usize,
-    /// Интервал автономного опроса Tracker Feed Engine в секундах (`0` = выключен, по умолчанию `900` = 15 мин).
+    /// Интервал автономного опроса Tracker Feed Engine в секундах (`0` = выключен по умолчанию, только по запросу).
     pub feed_interval_secs: u64,
     /// Дефолтные настройки автотеста трекеров (перекрываются настройками из `state.json`, заданными в админке).
     pub autotest_enabled: bool,
@@ -94,10 +94,10 @@ impl AppConfig {
             .clamp(1, 32);
         let feed_interval_secs = env_non_empty("TWS_FEED_INTERVAL_SECS")
             .and_then(|v| v.parse::<u64>().ok())
-            .unwrap_or(900);
+            .unwrap_or(0);
         let autotest_enabled = env_non_empty("TWS_AUTOTEST_ENABLED")
             .map(|v| is_truthy(&v))
-            .unwrap_or(true);
+            .unwrap_or(false);
         let autotest_interval_mins = env_non_empty("TWS_AUTOTEST_INTERVAL_MINS")
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(30)

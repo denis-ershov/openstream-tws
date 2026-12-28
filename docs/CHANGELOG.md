@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-28 · v1.1.4 · Режим строго «по запросу» (отключение фонового опроса трекеров по умолчанию)
+
+- Изменённые файлы: `Cargo.toml`, `Cargo.lock`, `src/config.rs`, `src/models.rs`, `.env.example`, `docker-compose.yml`, `docs/ARCHITECTURE.md`, `docs/CHANGELOG.md`.
+- **Отключён фоновый опрос трекеров по умолчанию:**
+  - `TWS_FEED_INTERVAL_SECS` по умолчанию установлен в `0` (было `900`), поэтому `TrackerFeedEngine` больше не скачивает ленты раздач сам по расписанию — опрос выполняется только вручную (`POST /api/admin/feed/run`) или при явном задании `TWS_FEED_INTERVAL_SECS >= 60`.
+  - `TWS_AUTOTEST_ENABLED` и `AutoTestConfig::default().enabled` по умолчанию установлены в `false` (было `true`), поэтому фоновый автотест не делает самостоятельных запросов к трекерам — проверки запускаются только вручную или при явном включении в Admin UI (`/trackers`).
+- **Совместимость и откат:** схема SQLite и `state.json` не меняются; для возврата фонового опроса достаточно задать `TWS_FEED_INTERVAL_SECS=900` и/или включить автотест в админке.
+
 ## 2026-12-27 · 1.1.3 · Первичная настройка трекеров
 
 - Изменены `src/main.rs`, `src/storage.rs`, `src/transport/client.rs`, `ui/app.js`, `tests/integration_api.rs`, `.env.example`, `README.md`, `docs/ARCHITECTURE.md`, `docs/CHANGELOG.md`. Добавлены `docker-compose.trackers.yml` и `docs/TRACKER_SETUP.md`.

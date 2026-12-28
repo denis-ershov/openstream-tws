@@ -1,7 +1,7 @@
 # Архитектура OpenStream TWS
 
-> **Версия:** `1.1.3` (Настраиваемый автотест трекеров, восстановление ленты и защита доступа)
-> **Обновлено:** 2026-12-27
+> **Версия:** `1.1.4` (Режим on-demand по умолчанию, настраиваемый автотест трекеров, восстановление ленты и защита доступа)
+> **Обновлено:** 2026-12-28
 
 ## 1. Назначение и границы
 **OpenStream TWS** (*Torrent Watch Service*) — лёгкий, API-first поисковый движок и автономный сервис мониторинга релизов на Rust (`Axum 0.8` + `Tokio`), объединяющий в одном статическом бинарнике без обязательных внешних зависимостей:
@@ -29,8 +29,8 @@ AniSync / Sonarr / Radarr / AI Agents (MCP) / Admin UI (RU/EN + WebMCP)
         │
         ▼
   SearchEngine (Memory-Weighted Moka Cache с ключом по categories и post-cache limit · Cancellation-Safe Singleflight · Search Deadline · Semaphore · Circuit Breaker · Per-HTTP Governor RL)
-  + TrackerFeedEngine (инкрементальный catch-up через adapter.fetch_latest_page() 3 стр., до 12 при восстановлении + gap_detected + единая атомарная SQLite-транзакция с ACK)
-  + TrackerAutoTester (настраиваемый планировщик проверки трекеров: search/diagnose, интервал 5–1440 мин, авто-перелогин, авто-отключение после N сбоев, история прогонов)
+  + TrackerFeedEngine (по умолчанию выключен — `TWS_FEED_INTERVAL_SECS=0`, только по запросу; при включении — инкрементальный catch-up через `adapter.fetch_latest_page()` + атомарная SQLite-транзакция с ACK)
+  + TrackerAutoTester (по умолчанию выключен — `TWS_AUTOTEST_ENABLED=false`, запускается вручную или при явном включении в Admin UI: search/diagnose, интервал 5–1440 мин, авто-перелогин, авто-отключение после N сбоев)
   + openstream-release-parser (standalone workspace crate v2.0, WASM-ready)
         │
         ├──► Adaptive Transport Engine (src/transport/)
