@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-28 · v1.1.5 · Лёгкий автотест (максимум 1 раздача на трекер без выкачивания истории) + Feed Engine только по запросу
+
+- Изменённые файлы: `Cargo.toml`, `Cargo.lock`, `src/config.rs`, `src/models.rs`, `src/engine.rs`, `src/autotest.rs`, `.env.example`, `docker-compose.yml`, `docs/ARCHITECTURE.md`, `docs/CHANGELOG.md`.
+- **Лёгкий автотест (`SearchEngine::probe_tracker_search`):**
+  - Автотест (`TWS_AUTOTEST_ENABLED=true` по умолчанию) переведён на выделенный метод `probe_tracker_search`: берёт максимум **1 раздачу** (`limit = 1`) с каждого трекера как подтверждение работоспособности и **не** записывает массовые результаты в SQLite `history.db` и поисковый кэш.
+- **Feed Engine остаётся выключенным по умолчанию (`TWS_FEED_INTERVAL_SECS=0`):** фоновое скачивание лент раздач отключено — раздачи запрашиваются только по запросу клиентов или по ручной кнопке «Опросить сейчас».
+
 ## 2026-12-28 · v1.1.4 · Режим строго «по запросу» (отключение фонового опроса трекеров по умолчанию)
 
 - Изменённые файлы: `Cargo.toml`, `Cargo.lock`, `src/config.rs`, `src/models.rs`, `.env.example`, `docker-compose.yml`, `docs/ARCHITECTURE.md`, `docs/CHANGELOG.md`.

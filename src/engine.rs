@@ -416,6 +416,31 @@ impl SearchEngine {
         }
     }
 
+    /// Лёгкая проверка трекера для автотеста:
+    /// берёт максимум 1 раздачу (`limit = 1`) для подтверждения работоспособности парсера
+    /// и НЕ записывает массовые результаты в SQLite history и поисковый кэш.
+    pub async fn probe_tracker_search(
+        self: &Arc<Self>,
+        tracker_id: u32,
+        query: &str,
+        ignore_cooldown: bool,
+    ) -> SearchOutcome {
+        let started = Instant::now();
+        let req = SearchRequest {
+            query: query.to_string(),
+            imdb_id: None,
+            categories: Vec::new(),
+            indexer_ids: Some(vec![tracker_id]),
+            include_disabled: true,
+            ignore_cooldown,
+            limit: 1,
+            bypass_cache: true,
+        };
+        let mut outcome = self.execute_parallel_search(&req, started).await;
+        apply_limit(&mut outcome, 1);
+        outcome
+    }
+
     /// Потоковый поиск для SSE (`GET /api/tws/v1/search/stream`):
     /// отправляет результаты каждого трекера сразу по мере готовности, соблюдая общий deadline.
     pub fn search_stream(

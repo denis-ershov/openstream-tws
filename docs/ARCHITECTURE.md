@@ -1,6 +1,6 @@
 # Архитектура OpenStream TWS
 
-> **Версия:** `1.1.4` (Режим on-demand по умолчанию, настраиваемый автотест трекеров, восстановление ленты и защита доступа)
+> **Версия:** `1.1.5` (Лёгкий автотест по 1 раздаче, Feed Engine по запросу, восстановление ленты и защита доступа)
 > **Обновлено:** 2026-12-28
 
 ## 1. Назначение и границы
@@ -30,7 +30,7 @@ AniSync / Sonarr / Radarr / AI Agents (MCP) / Admin UI (RU/EN + WebMCP)
         ▼
   SearchEngine (Memory-Weighted Moka Cache с ключом по categories и post-cache limit · Cancellation-Safe Singleflight · Search Deadline · Semaphore · Circuit Breaker · Per-HTTP Governor RL)
   + TrackerFeedEngine (по умолчанию выключен — `TWS_FEED_INTERVAL_SECS=0`, только по запросу; при включении — инкрементальный catch-up через `adapter.fetch_latest_page()` + атомарная SQLite-транзакция с ACK)
-  + TrackerAutoTester (по умолчанию выключен — `TWS_AUTOTEST_ENABLED=false`, запускается вручную или при явном включении в Admin UI: search/diagnose, интервал 5–1440 мин, авто-перелогин, авто-отключение после N сбоев)
+  + TrackerAutoTester (включён по умолчанию — `TWS_AUTOTEST_ENABLED=true`; в режиме `search` вызывает `probe_tracker_search` с лимитом 1 раздача на трекер без записи в SQLite history и кэш)
   + openstream-release-parser (standalone workspace crate v2.0, WASM-ready)
         │
         ├──► Adaptive Transport Engine (src/transport/)

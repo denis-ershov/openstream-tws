@@ -97,7 +97,7 @@ impl AppConfig {
             .unwrap_or(0);
         let autotest_enabled = env_non_empty("TWS_AUTOTEST_ENABLED")
             .map(|v| is_truthy(&v))
-            .unwrap_or(false);
+            .unwrap_or(true);
         let autotest_interval_mins = env_non_empty("TWS_AUTOTEST_INTERVAL_MINS")
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(30)

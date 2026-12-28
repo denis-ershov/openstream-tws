@@ -7,7 +7,7 @@ use serde::Serialize;
 use tokio::sync::{Mutex, Notify, RwLock};
 
 use crate::engine::SearchEngine;
-use crate::models::{AutoTestConfig, SearchRequest, TrackerConfig};
+use crate::models::{AutoTestConfig, TrackerConfig};
 use crate::storage::StateStore;
 use crate::transport::AccessState;
 
@@ -492,19 +492,10 @@ impl TrackerAutoTester {
                 },
             }
         } else {
-            // Режим "search": полноценный тестовый поиск с проверкой парсинга и обновлением Tracker Health
+            // Режим "search": лёгкая проверка трекера (максимум 1 раздача, без массовой записи в SQLite history)
             let outcome = self
                 .engine
-                .search(SearchRequest {
-                    query: cfg.test_query.clone(),
-                    imdb_id: None,
-                    categories: Vec::new(),
-                    indexer_ids: Some(vec![tracker.id]),
-                    include_disabled: true,
-                    ignore_cooldown,
-                    limit: 10,
-                    bypass_cache: true,
-                })
+                .probe_tracker_search(tracker.id, &cfg.test_query, ignore_cooldown)
                 .await;
             let diag = outcome.diagnostics.into_iter().next();
             match diag {
