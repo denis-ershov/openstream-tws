@@ -306,6 +306,31 @@ pub fn validate_gateway_url(raw: &str) -> anyhow::Result<String> {
     Ok(trimmed.to_string())
 }
 
+/// Доверенный внутренний URL шлюза: loopback / приватный IP, `localhost`
+/// или односегментное имя Docker-sidecar (`gateway`, `flaresolverr-<uuid>`).
+/// Только для таких шлюзов разрешена смена `external_gateway_url` при
+/// сохранённых реквизитах трекера: публичный FQDN по-прежнему требует
+/// сначала очистить реквизиты, чтобы сессионные cookie не ушли наружу.
+pub fn is_internal_gateway_url(raw: &str) -> bool {
+    let Ok(parsed) = Url::parse(raw.trim()) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let host_lower = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if host_lower == "metadata.google.internal" || host_lower == "metadata.goog" {
+        return false;
+    }
+    if let Ok(ip) = host_lower.trim_matches(&['[', ']'][..]).parse::<IpAddr>() {
+        return match ip {
+            IpAddr::V4(v4) => v4.is_loopback() || v4.is_private(),
+            IpAddr::V6(v6) => v6.is_loopback() || (v6.segments()[0] & 0xfe00) == 0xfc00,
+        };
+    }
+    host_lower == "localhost" || host_lower.ends_with(".localhost") || !host_lower.contains('.')
+}
+
 pub fn is_private_or_loopback_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
@@ -482,6 +507,21 @@ mod tests {
         assert!(validate_proxy_url("http://169.254.169.254:80").is_err());
         assert!(validate_proxy_url("http://metadata.google.internal:80").is_err());
         assert!(validate_proxy_url("ftp://proxy.local:21").is_err());
+    }
+
+    #[test]
+    fn recognizes_internal_gateway_urls() {
+        assert!(is_internal_gateway_url(
+            "http://flaresolverr-xxpvv9gl7nviosmpqkplh9nd:8191/v1"
+        ));
+        assert!(is_internal_gateway_url("http://gateway:8191/v1"));
+        assert!(is_internal_gateway_url("http://127.0.0.1:8191/v1"));
+        assert!(is_internal_gateway_url("http://10.0.1.9:8191/v1"));
+        assert!(is_internal_gateway_url("http://[::1]:8191/v1"));
+        assert!(!is_internal_gateway_url("https://gw.example.com/v1"));
+        assert!(!is_internal_gateway_url("http://8.8.8.8:8191/v1"));
+        assert!(!is_internal_gateway_url("http://169.254.169.254/v1"));
+        assert!(!is_internal_gateway_url("not-a-url"));
     }
 
     #[test]

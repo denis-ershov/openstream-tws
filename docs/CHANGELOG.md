@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-28 · v1.1.6 · Внутренний External Gateway для трекеров с реквизитами
+
+- Изменённые файлы: `Cargo.toml`, `Cargo.lock`, `src/security.rs`, `src/api/admin.rs`, `docs/ARCHITECTURE.md`, `docs/CHANGELOG.md`.
+- **Смена шлюза при реквизитах — только для внутренних адресов:** `PATCH /api/admin/trackers/{id}` раньше запрещал смену `external_gateway_url`, если у трекера сохранены логин/пароль/cookie («Сначала очистите реквизиты трекера перед сменой шлюза»). Теперь смена разрешена без очистки реквизитов, когда новый шлюз — внутренний (`security::is_internal_gateway_url`): loopback/приватный IP, `localhost` или односегментное имя Docker-sidecar (например, `flaresolverr-<uuid>:8191` в общей сети Coolify). Для публичных FQDN прежнее ограничение и текст ошибки сохранены — сессионные cookie не должны уходить на внешний шлюз.
+- **Эксплуатация на проде (itdns.ru / Coolify):** отдельный FlareSolverr-service уже установлен; шлюз прописан только трекерам, которым он нужен для обхода `cf-mitigated: challenge` (Kinozal, RuTracker). Трекеры без необходимости логина работают напрямую, шлюз им не ставится.
+- **Совместимость и откат:** схема данных и API-контракт не меняются; для публичных шлюзов поведение прежнее. Откат — вернуть `ensure!` в `src/api/admin.rs` к запрету при наличии реквизитов и/или удалить `external_gateway_url` у трекера.
+
 ## 2026-12-28 · v1.1.5 · Лёгкий автотест (максимум 1 раздача на трекер без выкачивания истории) + Feed Engine только по запросу
 
 - Изменённые файлы: `Cargo.toml`, `Cargo.lock`, `src/config.rs`, `src/models.rs`, `src/engine.rs`, `src/autotest.rs`, `.env.example`, `docker-compose.yml`, `docs/ARCHITECTURE.md`, `docs/CHANGELOG.md`.

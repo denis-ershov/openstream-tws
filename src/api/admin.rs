@@ -11,8 +11,8 @@ use crate::api::tws::{TwsFilterParams, TwsSearchResponse, filter_and_enrich, res
 use crate::api::{ADMIN_SESSION_COOKIE, AppState};
 use crate::models::{AutoTestConfig, SearchRequest, TrackerConfig, TrackerPublicView};
 use crate::security::{
-    constant_time_secret_eq, evaluate_security_posture, extract_client_ip, validate_gateway_url,
-    validate_mirror_url, validate_proxy_url,
+    constant_time_secret_eq, evaluate_security_posture, extract_client_ip, is_internal_gateway_url,
+    validate_gateway_url, validate_mirror_url, validate_proxy_url,
 };
 use crate::trackers::declarative::{
     catalog_templates, delete_declarative_yaml, load_declarative_specs, save_declarative_yaml,
@@ -450,8 +450,12 @@ pub async fn update_tracker(
                 if t.external_gateway_url != gw_opt {
                     t.external_gateway_token_enc = None;
                     anyhow::ensure!(
-                        gw_opt.is_none() || !t.has_credentials(),
-                        "Сначала очистите реквизиты трекера перед сменой шлюза"
+                        gw_opt.is_none()
+                            || !t.has_credentials()
+                            || gw_opt
+                                .as_deref()
+                                .is_some_and(is_internal_gateway_url),
+                        "Сначала очистите реквизиты трекера перед сменой шлюза или укажите внутренний шлюз (sidecar)"
                     );
                 }
                 t.external_gateway_url = gw_opt;
