@@ -1,0 +1,35 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in OpenStream TWS
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: TWS Version
+      description: Output of `GET /healthz` (e.g. `1.1.9`)
+      placeholder: "1.1.9"
+    validations:
+      required: true
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: Deployment Method
+      options:
+        - Docker / Docker Compose
+        - Native Cargo / Binary
+        - Coolify / Reverse Proxy
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the issue and expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs or diagnostics
+      description: Paste sanitized logs or `/api/admin/trackers/{id}/diagnose` output (remove API keys, passwords, and cookies).
+      render: text

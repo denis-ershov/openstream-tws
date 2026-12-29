@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-29 · v1.1.9 · Публичное оформление репозитория (Open-Source Community Pack)
+
+- Добавлены и обновлены: `README.md` (English), `README.ru.md` (Русский), `LICENSE` (MIT), `SECURITY.md`, `CONTRIBUTING.md`, `.github/ISSUE_TEMPLATE/{bug_report,feature_request}.yml`, `.github/PULL_REQUEST_TEMPLATE.md`, `.github/dependabot.yml`, `.gitignore`, `docs/CHANGELOG.md`.
+- Проведён аудит безопасности перед открытием репозитория; убрано упоминание внутреннего имени хоста из текста changelog, добавлен `.freebuff` в `.gitignore`.
+
 ## 2026-12-29 · v1.1.9 · Пропуск не-IMDb трекеров на `imdbId`-only запросах, быстрый возврат при локальном rate-limit и кириллические метки озвучек RuTor
 
 - Изменённые файлы: `Cargo.toml`, `Cargo.lock`, `crates/openstream-release-parser/src/lib.rs`, `src/engine.rs`, `src/storage.rs`, `docs/ARCHITECTURE.md`, `docs/CHANGELOG.md`.
@@ -32,7 +37,7 @@
 
 - Изменённые файлы: `Cargo.toml`, `Cargo.lock`, `src/security.rs`, `src/api/admin.rs`, `docs/ARCHITECTURE.md`, `docs/CHANGELOG.md`.
 - **Смена шлюза при реквизитах — только для внутренних адресов:** `PATCH /api/admin/trackers/{id}` раньше запрещал смену `external_gateway_url`, если у трекера сохранены логин/пароль/cookie («Сначала очистите реквизиты трекера перед сменой шлюза»). Теперь смена разрешена без очистки реквизитов, когда новый шлюз — внутренний (`security::is_internal_gateway_url`): loopback/приватный IP, `localhost` или односегментное имя Docker-sidecar (например, `flaresolverr-<uuid>:8191` в общей сети Coolify). Для публичных FQDN ограничение сохранено, текст ошибки уточнён — сессионные cookie не должны уходить на внешний шлюз.
-- **Эксплуатация на проде (itdns.ru / Coolify):** отдельный FlareSolverr-service уже установлен; шлюз прописан только трекерам, которым он нужен для обхода `cf-mitigated: challenge` (Kinozal, RuTracker). Трекеры без необходимости логина работают напрямую, шлюз им не ставится.
+- **Эксплуатация на проде (production / Coolify):** отдельный FlareSolverr-service уже установлен; шлюз прописан только трекерам, которым он нужен для обхода `cf-mitigated: challenge` (Kinozal, RuTracker). Трекеры без необходимости логина работают напрямую, шлюз им не ставится.
 - **Совместимость и откат:** схема данных и API-контракт не меняются; для публичных шлюзов поведение прежнее. Откат — вернуть `ensure!` в `src/api/admin.rs` к запрету при наличии реквизитов и/или удалить `external_gateway_url` у трекера.
 
 ## 2026-12-28 · v1.1.5 · Лёгкий автотест (максимум 1 раздача на трекер без выкачивания истории) + Feed Engine только по запросу
