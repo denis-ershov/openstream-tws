@@ -5,9 +5,9 @@ use scraper::{Html, Selector};
 use crate::encoding::{TrackerEncoding, decode_html, encode_form_body, encode_query_component};
 use crate::models::{DownloadArtifact, SearchRequest, TrackerConfig, TrackerRelease};
 use crate::trackers::{
-    BoxFuture, TrackerAdapter, TrackerAuthContext, auth_headers, default_download,
-    extract_info_hash, extract_set_cookies, infer_video_categories, parse_size_bytes, parse_u32,
-    resolve_url, transport_get_html,
+    BoxFuture, TrackerAdapter, TrackerAuthContext, auth_headers, clearance_cookie_pair,
+    default_download, extract_info_hash, extract_set_cookies, infer_video_categories,
+    parse_size_bytes, parse_u32, resolve_url, transport_get_html,
 };
 use crate::transport::{
     AccessState, MAX_HTML_BYTES, TransportError, classify_html_body, classify_http_response,
@@ -105,9 +105,15 @@ impl TrackerAdapter for KinozalAdapter {
                 &[("username", user), ("password", pass)],
                 TrackerEncoding::Windows1251,
             );
-            // Вход по паролю не должен подтверждаться старой сессией.
+            // Вход по паролю не должен подтверждаться старой сессией, но
+            // `cf_clearance` от шлюза (seed перед логином) — нужен для CF.
             let mut headers = auth_headers(auth);
             headers.remove(reqwest::header::COOKIE);
+            if let Some(pair) = clearance_cookie_pair(auth.cookie.as_deref())
+                && let Ok(val) = reqwest::header::HeaderValue::from_str(&pair)
+            {
+                headers.insert(reqwest::header::COOKIE, val);
+            }
             let resp = client
                 .post(format!("{base}/takelogin.php"))
                 .headers(headers)

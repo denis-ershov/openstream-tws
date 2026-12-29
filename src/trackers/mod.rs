@@ -120,7 +120,7 @@ impl TrackerAuthContext {
         self
     }
 
-    fn record_gateway(&self, elapsed: std::time::Duration, succeeded: bool) {
+    pub(crate) fn record_gateway(&self, elapsed: std::time::Duration, succeeded: bool) {
         let mut stats = self.gateway_stats.lock().unwrap_or_else(|e| e.into_inner());
         stats.gateway_attempted = true;
         stats.gateway_succeeded |= succeeded;
@@ -565,6 +565,47 @@ pub fn extract_set_cookies(headers: &HeaderMap) -> Option<String> {
     }
 }
 
+/// Одна пара `cf_clearance=...` из Cookie-строки (для входа по паролю:
+/// сессионные cookie не отправляем, а clearance от шлюза — отправляем).
+pub fn clearance_cookie_pair(cookie: Option<&str>) -> Option<String> {
+    cookie?
+        .split(';')
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find(|(name, value)| *name == "cf_clearance" && !value.trim().is_empty())
+        .map(|(name, value)| format!("{name}={}", value.trim()))
+}
+
+/// Слияние двух Cookie-строк: пары из `fresh` перезаписывают одноимённые
+/// в `existing`, порядок существующих имён сохраняется.
+pub fn merge_cookie_headers(existing: Option<&str>, fresh: &str) -> String {
+    let mut merged: Vec<(String, String)> = Vec::new();
+    let mut apply = |raw: &str| {
+        for pair in raw.split(';') {
+            let Some((name, value)) = pair.trim().split_once('=') else {
+                continue;
+            };
+            let (name, value) = (name.trim().to_string(), value.trim().to_string());
+            if name.is_empty() {
+                continue;
+            }
+            if let Some(slot) = merged.iter_mut().find(|(n, _)| *n == name) {
+                slot.1 = value;
+            } else {
+                merged.push((name, value));
+            }
+        }
+    };
+    if let Some(existing) = existing {
+        apply(existing);
+    }
+    apply(fresh);
+    merged
+        .iter()
+        .map(|(n, v)| format!("{n}={v}"))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 pub fn resolve_url(base_url: &str, href: &str) -> String {
     let trimmed = href.trim();
     if trimmed.starts_with("http://")
@@ -741,6 +782,27 @@ pub fn infer_video_categories(title: &str) -> Vec<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clearance_pair_and_cookie_merge() {
+        assert_eq!(
+            clearance_cookie_pair(Some("bb_session=abc; cf_clearance=tok123; other=1")),
+            Some("cf_clearance=tok123".to_string())
+        );
+        assert_eq!(clearance_cookie_pair(Some("bb_session=abc")), None);
+        assert_eq!(clearance_cookie_pair(None), None);
+        assert_eq!(
+            merge_cookie_headers(
+                Some("bb_session=old; cf_clearance=stale"),
+                "cf_clearance=fresh; extra=1"
+            ),
+            "bb_session=old; cf_clearance=fresh; extra=1"
+        );
+        assert_eq!(
+            merge_cookie_headers(None, "cf_clearance=fresh"),
+            "cf_clearance=fresh"
+        );
+    }
 
     #[tokio::test]
     async fn failed_gateway_attempt_is_distinct_from_no_attempt() {

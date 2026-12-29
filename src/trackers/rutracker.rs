@@ -5,8 +5,8 @@ use scraper::{Html, Selector};
 use crate::encoding::{TrackerEncoding, encode_form_body};
 use crate::models::{SearchRequest, TrackerConfig, TrackerRelease};
 use crate::trackers::{
-    BoxFuture, TrackerAdapter, TrackerAuthContext, auth_headers, infer_video_categories,
-    parse_size_bytes, parse_u32, resolve_url, transport_post_form_html,
+    BoxFuture, TrackerAdapter, TrackerAuthContext, auth_headers, clearance_cookie_pair,
+    infer_video_categories, parse_size_bytes, parse_u32, resolve_url, transport_post_form_html,
 };
 use crate::transport::{AccessState, TransportError};
 
@@ -50,9 +50,15 @@ impl TrackerAdapter for RuTrackerAdapter {
                 ],
                 TrackerEncoding::Windows1251,
             );
-            // Вход по паролю не должен подтверждаться старой сессией.
+            // Вход по паролю не должен подтверждаться старой сессией, но
+            // `cf_clearance` от шлюза (seed перед логином) — нужен для CF.
             let mut headers = auth_headers(auth);
             headers.remove(reqwest::header::COOKIE);
+            if let Some(pair) = clearance_cookie_pair(auth.cookie.as_deref())
+                && let Ok(val) = reqwest::header::HeaderValue::from_str(&pair)
+            {
+                headers.insert(reqwest::header::COOKIE, val);
+            }
             let resp = client
                 .post(format!("{base}/forum/login.php"))
                 .headers(headers)

@@ -19,8 +19,9 @@ use crate::storage::StateStore;
 use crate::trackers::declarative::DeclarativeTrackerSpec;
 use crate::trackers::{
     TrackerAdapter, TrackerAuthContext, adapter_for_slug, capabilities_for_slug,
-    ensure_allowed_download_host,
+    ensure_allowed_download_host, merge_cookie_headers,
 };
+use crate::transport::gateway::{GatewayMethod, send_via_gateway};
 use crate::transport::{
     AccessState, ClientPool, TrackerDiagnosticReport, TransportError,
     diagnose_tracker as run_tracker_diagnosis,
@@ -689,10 +690,7 @@ impl SearchEngine {
         // Трекеры без поддержки IMDb не должны получать `imdbId`-only запросы:
         // иначе они ищут пустую строку, выжигают rate limit и возвращают случайные раздачи с главной.
         let is_imdb_only = req.query.trim().is_empty()
-            && req
-                .imdb_id
-                .as_deref()
-                .is_some_and(|s| !s.trim().is_empty());
+            && req.imdb_id.as_deref().is_some_and(|s| !s.trim().is_empty());
         if is_imdb_only && !self.capabilities_for(&tracker.slug).supports_imdb {
             return (
                 Vec::new(),
@@ -852,7 +850,7 @@ impl SearchEngine {
             {
                 relogin_attempted = true;
                 match self
-                    .login_once(adapter.as_ref(), &client, mirror, &tracker, &auth)
+                    .login_once(adapter.as_ref(), &client, mirror, &tracker, &mut auth)
                     .await
                 {
                     Ok(Some(cookie)) => {
@@ -892,7 +890,7 @@ impl SearchEngine {
                     relogin_attempted = true;
 
                     match self
-                        .login_once(adapter.as_ref(), &client, mirror, &tracker, &auth)
+                        .login_once(adapter.as_ref(), &client, mirror, &tracker, &mut auth)
                         .await
                     {
                         Ok(Some(new_cookie)) => {
@@ -1146,7 +1144,7 @@ impl SearchEngine {
             {
                 relogin_attempted = true;
                 match self
-                    .login_once(adapter.as_ref(), &client, mirror, &tracker, &auth)
+                    .login_once(adapter.as_ref(), &client, mirror, &tracker, &mut auth)
                     .await
                 {
                     Ok(Some(cookie)) => {
@@ -1184,7 +1182,7 @@ impl SearchEngine {
                     relogin_attempted = true;
 
                     match self
-                        .login_once(adapter.as_ref(), &client, mirror, &tracker, &auth)
+                        .login_once(adapter.as_ref(), &client, mirror, &tracker, &mut auth)
                         .await
                     {
                         Ok(Some(new_cookie)) => {
@@ -1376,12 +1374,12 @@ impl SearchEngine {
         }
         .ok_or_else(|| anyhow::anyhow!("Adapter not found"))?;
         let client = self.client_pool.search_client(&tracker).await?;
-        let auth = self.build_auth_context(&tracker);
+        let mut auth = self.build_auth_context(&tracker);
 
         let mut last_err = anyhow::anyhow!("No mirrors configured");
         for mirror in tracker.permitted_mirrors() {
             match self
-                .login_once(adapter.as_ref(), &client, mirror, &tracker, &auth)
+                .login_once(adapter.as_ref(), &client, mirror, &tracker, &mut auth)
                 .await
             {
                 Ok(Some(cookie)) => {
@@ -1506,33 +1504,39 @@ impl SearchEngine {
     }
 
     /// Одна попытка входа. Ограничение частоты и запрос входят в бюджет поиска.
+    /// Если прямой логин упёрся в anti-bot challenge и у трекера настроен
+    /// доверенный External Gateway, один раз получаем `cf_clearance` (и UA
+    /// браузера шлюза) GET-запросом через шлюз, подмешиваем их в auth-контекст
+    /// и повторяем логин. Seed-повтор сознательно вне поискового дедлайна:
+    /// это разовая операция на логин, её бюджет — timeout трекера. Сам POST
+    /// логина идёт напрямую (браузерные гейтвеи уровня Byparr не умеют POST).
     async fn login_once(
         &self,
         adapter: &dyn TrackerAdapter,
         client: &reqwest::Client,
         mirror: &str,
         tracker: &TrackerConfig,
-        auth: &TrackerAuthContext,
+        auth: &mut TrackerAuthContext,
     ) -> anyhow::Result<Option<String>> {
-        let timeout =
-            || TransportError::new(AccessState::NetworkError, "Истёк срок входа на трекер");
-        let attempt = async {
-            self.acquire_rate_limit(tracker.id, tracker.rate_limit_per_min)
-                .await;
-            adapter.login(client, mirror, auth).await
-        };
-        let cookie = if let Some(deadline) = auth.deadline {
-            let budget = deadline
-                .saturating_duration_since(Instant::now())
-                .saturating_sub(Duration::from_millis(100));
-            if budget.is_zero() {
-                return Err(timeout().into());
+        let cookie = match self
+            .login_attempt(adapter, client, mirror, tracker, auth, true)
+            .await
+        {
+            Ok(cookie) => cookie,
+            Err(err) => {
+                let state = TransportError::from_anyhow(&err).state;
+                if !matches!(
+                    state,
+                    AccessState::ChallengeRequired
+                        | AccessState::CaptchaRequired
+                        | AccessState::AccessDenied
+                ) || !self.seed_gateway_clearance(tracker, mirror, auth).await
+                {
+                    return Err(err);
+                }
+                self.login_attempt(adapter, client, mirror, tracker, auth, false)
+                    .await?
             }
-            tokio::time::timeout(budget, attempt)
-                .await
-                .map_err(|_| timeout())??
-        } else {
-            attempt.await?
         };
         if tracker.requires_auth && cookie.as_deref().is_none_or(|v| v.trim().is_empty()) {
             return Err(TransportError::new(
@@ -1542,6 +1546,84 @@ impl SearchEngine {
             .into());
         }
         Ok(cookie)
+    }
+
+    async fn login_attempt(
+        &self,
+        adapter: &dyn TrackerAdapter,
+        client: &reqwest::Client,
+        mirror: &str,
+        tracker: &TrackerConfig,
+        auth: &TrackerAuthContext,
+        bounded: bool,
+    ) -> anyhow::Result<Option<String>> {
+        let timeout =
+            || TransportError::new(AccessState::NetworkError, "Истёк срок входа на трекер");
+        let attempt = async {
+            self.acquire_rate_limit(tracker.id, tracker.rate_limit_per_min)
+                .await;
+            adapter.login(client, mirror, auth).await
+        };
+        if bounded && let Some(deadline) = auth.deadline {
+            let budget = deadline
+                .saturating_duration_since(Instant::now())
+                .saturating_sub(Duration::from_millis(100));
+            if budget.is_zero() {
+                return Err(timeout().into());
+            }
+            tokio::time::timeout(budget, attempt)
+                .await
+                .map_err(|_| timeout())?
+        } else {
+            attempt.await
+        }
+    }
+
+    /// GET базового URL зеркала через доверенный шлюз ради `cf_clearance`.
+    /// Успех — только если шлюз вернул именно clearance-cookie.
+    async fn seed_gateway_clearance(
+        &self,
+        tracker: &TrackerConfig,
+        mirror: &str,
+        auth: &mut TrackerAuthContext,
+    ) -> bool {
+        let Some(gw_url) = auth.gateway_url.clone() else {
+            return false;
+        };
+        let started = Instant::now();
+        let Ok(resp) = send_via_gateway(
+            &auth.gateway_policy,
+            &gw_url,
+            auth.gateway_token.as_deref(),
+            GatewayMethod::Get,
+            mirror,
+            auth.cookie.as_deref(),
+            tracker.timeout_secs,
+        )
+        .await
+        else {
+            auth.record_gateway(started.elapsed(), false);
+            return false;
+        };
+        let Some(fresh) = resp.cookies.filter(|c| c.contains("cf_clearance=")) else {
+            auth.record_gateway(started.elapsed(), false);
+            return false;
+        };
+        let merged = merge_cookie_headers(auth.cookie.as_deref(), &fresh);
+        auth.cookie = Some(merged.clone());
+        auth.record_refreshed_cookie(merged);
+        if let Some(ua) = resp.user_agent.clone() {
+            auth.user_agent = Some(ua.clone());
+            auth.record_refreshed_user_agent(ua);
+        }
+        auth.record_gateway(started.elapsed(), true);
+        self.push_log(
+            "info",
+            &tracker.slug,
+            format!("Gateway clearance seeded before login retry via {mirror}"),
+        )
+        .await;
+        true
     }
 
     fn build_auth_context(&self, tracker: &TrackerConfig) -> TrackerAuthContext {
@@ -1837,7 +1919,7 @@ mod tests {
                 &client,
                 "http://localhost",
                 &tracker,
-                &auth,
+                &mut auth,
             )
             .await
             .unwrap_err();
@@ -1849,7 +1931,7 @@ mod tests {
                 &client,
                 "http://localhost",
                 &tracker,
-                &auth,
+                &mut auth,
             )
             .await
             .unwrap_err();

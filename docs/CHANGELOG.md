@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-29 · v1.1.10 · Seed `cf_clearance` через шлюз перед логином трекеров с реквизитами
+
+- Изменённые файлы: `Cargo.toml`, `Cargo.lock`, `src/engine.rs`, `src/trackers/mod.rs`, `src/trackers/kinozal.rs`, `src/trackers/rutracker.rs`, `docs/ARCHITECTURE.md`, `docs/CHANGELOG.md`.
+- **Причина:** логины Kinozal/RuTracker шли напрямую без шлюза и падали на `cf-mitigated: challenge` за ~90 мс ещё до поиска; при этом `session=False` у обоих — поиск не начинался вовсе. Шлюз был подключён только к поисковому транспорту, логин его не использовал.
+- **Seed + повтор логина (`SearchEngine::login_once`):** при challenge/captcha/access-denied на прямом входе и настроенном доверенном шлюзе TWS один раз делает GET базового зеркала через шлюз, забирает `cf_clearance` и UA браузера шлюза, подмешивает их в auth-контекст (`merge_cookie_headers`) и повторяет прямой логин. Seed сознательно вне общего поискового дедлайна (бюджет — `timeout_secs` трекера): решение challenge браузером занимает ~20с при лимите поиска 15с. Повторный вход пароля при challenge на самой защитной проверке не делается — только этот один seed-повтор после предварительно неудачной попытки без clearance.
+- **Логины Kinozal/RuTracker:** вместо полного удаления Cookie теперь отправляется только пара `cf_clearance` из seeded-контекста (`clearance_cookie_pair`); старая сессионная cookie по-прежнему не подтверждает вход по паролю.
+- **Прод (itdns.ru):** Byparr решает challenge Kinozal/RuTracker за ~20с там, где FlareSolverr с этого IP таймаутится; шлюз `http://byparr-tws:8191/v1` уже в `TWS_TRUSTED_GATEWAY_URLS`. У torrent.by шлюз снят: Byparr получает `SEC_ERROR_UNKNOWN_ISSUER` на самом сайте (502), а `/ban_free/` — капча по текущему IP, шлюзом с того же IP не обходится.
+- **Совместимость и откат:** схема данных не меняется; seed срабатывает только для доверенных шлюзов из `GatewayPolicy`. Откат — образ v1.1.9.
+
 ## 2026-12-29 · v1.1.9 · Публичное оформление репозитория (Open-Source Community Pack)
 
 - Добавлены и обновлены: `README.md` (English), `README.ru.md` (Русский), `LICENSE` (MIT), `SECURITY.md`, `CONTRIBUTING.md`, `.github/ISSUE_TEMPLATE/{bug_report,feature_request}.yml`, `.github/PULL_REQUEST_TEMPLATE.md`, `.github/dependabot.yml`, `.gitignore`, `docs/CHANGELOG.md`.
