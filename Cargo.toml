@@ -16,7 +16,7 @@ tokio = { version = "1", features = ["full"] }
 tokio-stream = "0.1"
 tower = "0.5"
 tower-http = { version = "0.6", features = ["trace", "cors", "compression-gzip", "limit"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "cookies", "gzip", "deflate", "brotli", "socks", "json", "redirect"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "cookies", "gzip", "deflate", "brotli", "socks", "json"] }
 scraper = "0.29"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

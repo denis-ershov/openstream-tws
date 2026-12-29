@@ -1,9 +1,9 @@
 # Changelog
 
-## 2026-12-29 · v1.1.17 · Фича reqwest `redirect` для политики редиректов логинов
+## 2026-12-29 · v1.1.17 · Отдельный no-redirect клиент для логинов Kinozal/RuTracker
 
-- Изменённые файлы: `Cargo.toml`, `Cargo.lock`, `docs/CHANGELOG.md`.
-- Коммит v1.1.16 не собирался: `RequestBuilder::redirect` требует фичу `redirect` у reqwest, а проект использует `default-features = false`. Фича включена явно; новых зависимостей не добавляется. Откат — образ v1.1.15.
+- Изменённые файлы: `Cargo.toml`, `Cargo.lock`, `src/trackers/mod.rs`, `src/trackers/kinozal.rs`, `src/trackers/rutracker.rs`, `docs/CHANGELOG.md`.
+- Коммит v1.1.16 не собирался: в reqwest 0.12 нет per-request `RequestBuilder::redirect` (политика задаётся только на `ClientBuilder`, отдельной фичи `redirect` не существует). Вместо неё логины Kinozal/RuTracker используют общий `no_redirect_client()` (`Policy::none`, timeout 30с) из `trackers/mod.rs`; зависимости и фичи reqwest не меняются. Откат — образ v1.1.15.
 
 ## 2026-12-29 · v1.1.16 · Логины Kinozal/RuTracker принимают redirect с сессионной cookie
 

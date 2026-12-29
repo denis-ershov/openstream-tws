@@ -6,7 +6,8 @@ use crate::encoding::{TrackerEncoding, encode_form_body, encode_query_component}
 use crate::models::{SearchRequest, TrackerConfig, TrackerRelease};
 use crate::trackers::{
     BoxFuture, TrackerAdapter, TrackerAuthContext, auth_headers, clearance_cookie_pair,
-    infer_video_categories, parse_size_bytes, parse_u32, resolve_url, transport_get_html,
+    infer_video_categories, no_redirect_client, parse_size_bytes, parse_u32, resolve_url,
+    transport_get_html,
 };
 use crate::transport::{AccessState, TransportError};
 
@@ -28,7 +29,7 @@ impl TrackerAdapter for RuTrackerAdapter {
 
     fn login<'a>(
         &'a self,
-        client: &'a Client,
+        _client: &'a Client,
         base_url: &'a str,
         auth: &'a TrackerAuthContext,
     ) -> BoxFuture<'a, anyhow::Result<Option<String>>> {
@@ -59,9 +60,8 @@ impl TrackerAdapter for RuTrackerAdapter {
             {
                 headers.insert(reqwest::header::COOKIE, val);
             }
-            let resp = client
+            let resp = no_redirect_client()
                 .post(format!("{base}/forum/login.php"))
-                .redirect(reqwest::redirect::Policy::none())
                 .headers(headers)
                 .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .body(body)

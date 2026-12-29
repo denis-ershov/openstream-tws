@@ -7,7 +7,7 @@ use crate::models::{DownloadArtifact, SearchRequest, TrackerConfig, TrackerRelea
 use crate::trackers::{
     BoxFuture, TrackerAdapter, TrackerAuthContext, auth_headers, clearance_cookie_pair,
     default_download, extract_info_hash, extract_set_cookies, infer_video_categories,
-    parse_size_bytes, parse_u32, resolve_url, transport_get_html,
+    no_redirect_client, parse_size_bytes, parse_u32, resolve_url, transport_get_html,
 };
 use crate::transport::{
     AccessState, MAX_HTML_BYTES, TransportError, classify_html_body, classify_http_response,
@@ -108,7 +108,7 @@ impl TrackerAdapter for KinozalAdapter {
 
     fn login<'a>(
         &'a self,
-        client: &'a Client,
+        _client: &'a Client,
         base_url: &'a str,
         auth: &'a TrackerAuthContext,
     ) -> BoxFuture<'a, anyhow::Result<Option<String>>> {
@@ -135,9 +135,8 @@ impl TrackerAdapter for KinozalAdapter {
             {
                 headers.insert(reqwest::header::COOKIE, val);
             }
-            let resp = client
+            let resp = no_redirect_client()
                 .post(format!("{base}/takelogin.php"))
-                .redirect(reqwest::redirect::Policy::none())
                 .headers(headers)
                 .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .body(body)
