@@ -61,6 +61,7 @@ impl TrackerAdapter for RuTrackerAdapter {
             }
             let resp = client
                 .post(format!("{base}/forum/login.php"))
+                .redirect(reqwest::redirect::Policy::none())
                 .headers(headers)
                 .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .body(body)

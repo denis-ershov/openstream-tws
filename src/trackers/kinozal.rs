@@ -19,6 +19,27 @@ fn checked_login(
     headers: &reqwest::header::HeaderMap,
     html: &str,
 ) -> Result<String, TransportError> {
+    // Успешный вход: 302 на userdetails.php с сессионными uid+pass в
+    // Set-Cookie. Редирект не выполняем (см. login), иначе cookie теряются.
+    if status.is_redirection() {
+        let cookie = extract_set_cookies(headers);
+        let has_session = cookie.as_deref().is_some_and(|c| {
+            ["uid", "pass"].iter().all(|want| {
+                c.split(';')
+                    .filter_map(|p| p.trim().split_once('='))
+                    .any(|(n, v)| n == *want && !v.trim().is_empty())
+            })
+        });
+        return if has_session {
+            Ok(cookie.unwrap())
+        } else {
+            Err(TransportError::new(
+                AccessState::AuthenticationRequired,
+                "Kinozal не вернул сессию",
+            )
+            .with_status(status.as_u16()))
+        };
+    }
     if !status.is_success() {
         return Err(classify_http_response("Kinozal (M)", status, headers, html));
     }
@@ -116,6 +137,7 @@ impl TrackerAdapter for KinozalAdapter {
             }
             let resp = client
                 .post(format!("{base}/takelogin.php"))
+                .redirect(reqwest::redirect::Policy::none())
                 .headers(headers)
                 .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .body(body)

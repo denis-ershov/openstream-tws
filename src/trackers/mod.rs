@@ -531,6 +531,13 @@ async fn checked_login_response(
     let headers = resp.headers().clone();
     let bytes = read_body_limited(resp, MAX_HTML_BYTES).await?;
     let html = decode_html(&bytes, encoding);
+    // Успешный логин часто — 302 с сессионной cookie в Set-Cookie; редирект
+    // вызывающий код не выполняет, чтобы cookie не потерялись.
+    if status.is_redirection()
+        && let Some(cookie) = extract_set_cookies(&headers)
+    {
+        return Ok((Some(cookie), String::new()));
+    }
     if !status.is_success() {
         return Err(classify_http_response(slug, status, &headers, &html).into());
     }

@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-29 · v1.1.16 · Логины Kinozal/RuTracker принимают redirect с сессионной cookie
+
+- Изменённые файлы: `Cargo.toml`, `Cargo.lock`, `src/trackers/kinozal.rs`, `src/trackers/rutracker.rs`, `src/trackers/mod.rs`, `docs/CHANGELOG.md`.
+- **Причина (проверено на проде):** успешный вход Kinozal отвечает `302` на `userdetails.php` с сессионными cookie `uid`+`pass` в `Set-Cookie`. Клиент следовал редиректу, финальные заголовки cookie не содержали, а страница после редиректа не содержала маркер `logout.php` — вход ошибочно считался неподтверждённым, хотя seed-clearance уже проходил.
+- **Исправление:** логины Kinozal и RuTracker больше не выполняют редиректы (`Policy::none`); `302` с сессионной cookie в `Set-Cookie` считается успешным входом (`checked_login` для Kinozal требует непустые `uid`+`pass`, общий `checked_login_response` возвращает cookie из redirect-ответа). Остальные адаптеры, использующие `checked_login_response` с обычным следованием редиректам, не затронуты.
+- **Совместимость и откат:** схема данных не меняется. Откат — образ v1.1.15.
+
 ## 2026-12-29 · v1.1.15 · Seed Kinozal только через browse.php
 
 - Изменённые файлы: `Cargo.toml`, `Cargo.lock`, `src/engine.rs`, `docs/CHANGELOG.md`.
