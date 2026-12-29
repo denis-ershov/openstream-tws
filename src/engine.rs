@@ -816,7 +816,16 @@ impl SearchEngine {
         };
 
         let mut auth = self.build_auth_context(&tracker);
-        auth.deadline = Some(search_started + self.search_deadline);
+        // Трекер с настроенным шлюзом: браузерное решение challenge занимает
+        // десятки секунд и не укладывается в общий дедлайн поиска (15с).
+        // Для таких трекеров бюджет поиска — как минимум timeout трекера.
+        let deadline_secs = if auth.gateway_url.is_some() {
+            self.search_deadline
+                .max(Duration::from_secs(tracker.timeout_secs))
+        } else {
+            self.search_deadline
+        };
+        auth.deadline = Some(search_started + deadline_secs);
         let mut best_err = TransportError::new(AccessState::NetworkError, "No mirrors configured");
         let mut failure_stage = "search";
         let mut best_mirror: Option<String> = tracker.mirrors.first().cloned();

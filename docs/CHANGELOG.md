@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-29 · v1.1.11 · RuTracker через GET-шлюз и дедлайн поиска для трекеров со шлюзом
+
+- Изменённые файлы: `Cargo.toml`, `Cargo.lock`, `src/engine.rs`, `src/trackers/rutracker.rs`, `docs/ARCHITECTURE.md`, `docs/CHANGELOG.md`.
+- **RuTracker: поиск и лента переведены с POST на GET** (`tracker.php?nm=...&o=10&s=2`, лента `?nm=&o=1&s=2&start=...`): HTML для парсера тот же, но запрос теперь проходит через GET-only External Gateway (Byparr) с импортированной сессией — браузер шлюза решает challenge и отдаёт выдачу. POST к RuTracker через Byparr невозможен (в его API только GET), а FlareSolverr с серверного IP challenge не решает (таймаут 120с на проде).
+- **Дедлайн поиска для трекеров со шлюзом:** если у трекера настроен доверенный шлюз, общий бюджет поиска — максимум из глобального дедлайна и `timeout_secs` трекера (на проде 60с для Kinozal/RuTracker): браузерное решение challenge занимает 20–60с и не укладывалось в 15с.
+- **Прод (itdns.ru):** в `TWS_TRUSTED_GATEWAY_URLS` добавлены обе записи — Byparr и FlareSolverr (Coolify service). Шлюз прописан только Kinozal/RuTracker (timeout 60); у torrent.by шлюз снят (Byparr: `SEC_ERROR_UNKNOWN_ISSUER`, `/ban_free/` — капча по IP).
+- **Совместимость и откат:** схема данных не меняется; GET-поиск RuTracker работает и напрямую при валидной сессии. Откат — образ v1.1.10.
+
 ## 2026-12-29 · v1.1.10 · Seed `cf_clearance` через шлюз перед логином трекеров с реквизитами
 
 - Изменённые файлы: `Cargo.toml`, `Cargo.lock`, `src/engine.rs`, `src/trackers/mod.rs`, `src/trackers/kinozal.rs`, `src/trackers/rutracker.rs`, `docs/ARCHITECTURE.md`, `docs/CHANGELOG.md`.

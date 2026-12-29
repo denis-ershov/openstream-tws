@@ -2,11 +2,11 @@ use reqwest::Client;
 use reqwest::header::CONTENT_TYPE;
 use scraper::{Html, Selector};
 
-use crate::encoding::{TrackerEncoding, encode_form_body};
+use crate::encoding::{TrackerEncoding, encode_form_body, encode_query_component};
 use crate::models::{SearchRequest, TrackerConfig, TrackerRelease};
 use crate::trackers::{
     BoxFuture, TrackerAdapter, TrackerAuthContext, auth_headers, clearance_cookie_pair,
-    infer_video_categories, parse_size_bytes, parse_u32, resolve_url, transport_post_form_html,
+    infer_video_categories, parse_size_bytes, parse_u32, resolve_url, transport_get_html,
 };
 use crate::transport::{AccessState, TransportError};
 
@@ -98,16 +98,12 @@ impl TrackerAdapter for RuTrackerAdapter {
     ) -> BoxFuture<'a, anyhow::Result<Vec<TrackerRelease>>> {
         Box::pin(async move {
             let base = base_url.trim_end_matches('/');
-            let url = format!("{base}/forum/tracker.php");
-            let html_text = transport_post_form_html(
-                client,
-                &url,
-                &[("nm", req.query.trim()), ("o", "10"), ("s", "2")],
-                cfg,
-                auth,
-                TrackerEncoding::Windows1251,
-            )
-            .await?;
+            // Поиск GET-параметрами: тот же HTML для парсера, но работает
+            // через GET-only шлюзы (Byparr) с импортированной сессией.
+            let q = encode_query_component(req.query.trim(), TrackerEncoding::Windows1251);
+            let url = format!("{base}/forum/tracker.php?nm={q}&o=10&s=2");
+            let html_text =
+                transport_get_html(client, &url, cfg, auth, TrackerEncoding::Windows1251).await?;
             Ok(parse_rutracker_html(&html_text, base, cfg))
         })
     }
@@ -135,21 +131,15 @@ impl TrackerAdapter for RuTrackerAdapter {
         Box::pin(async move {
             let base = base_url.trim_end_matches('/');
             let start = page.saturating_mul(50).to_string();
+            // o=1 — сортировка по дате регистрации (свежие раздачи первыми), s=2 — DESC.
+            // GET-параметры вместо POST — совместимость с GET-only шлюзами.
             let url = if page == 0 {
-                format!("{base}/forum/tracker.php")
+                format!("{base}/forum/tracker.php?nm=&o=1&s=2")
             } else {
-                format!("{base}/forum/tracker.php?start={start}")
+                format!("{base}/forum/tracker.php?nm=&o=1&s=2&start={start}")
             };
-            // o=1 — сортировка по дате регистрации (свежие раздачи первыми), s=2 — DESC
-            let html_text = transport_post_form_html(
-                client,
-                &url,
-                &[("nm", ""), ("o", "1"), ("s", "2")],
-                cfg,
-                auth,
-                TrackerEncoding::Windows1251,
-            )
-            .await?;
+            let html_text =
+                transport_get_html(client, &url, cfg, auth, TrackerEncoding::Windows1251).await?;
             let mut items = parse_rutracker_html(&html_text, base, cfg);
             if limit > 0 && items.len() > limit {
                 items.truncate(limit);
