@@ -479,6 +479,11 @@ impl SearchEngine {
                 })
                 .collect();
 
+            let overall_deadline = selected
+                .iter()
+                .map(|t| engine.effective_tracker_deadline(t))
+                .max()
+                .unwrap_or(engine.search_deadline);
             let mut pending_meta: HashMap<u32, (String, String)> =
                 HashMap::with_capacity(selected.len());
             let mut join_set = JoinSet::new();
@@ -495,7 +500,7 @@ impl SearchEngine {
 
             let mut partial = false;
             let deadline_sleep =
-                tokio::time::sleep(engine.search_deadline.saturating_sub(started.elapsed()));
+                tokio::time::sleep(overall_deadline.saturating_sub(started.elapsed()));
             tokio::pin!(deadline_sleep);
 
             loop {
@@ -522,7 +527,7 @@ impl SearchEngine {
                         partial |= !pending_meta.is_empty();
                         join_set.abort_all();
                         let elapsed = started.elapsed().as_millis() as u64;
-                        let deadline_ms = engine.search_deadline.as_millis() as u64;
+                        let deadline_ms = overall_deadline.as_millis() as u64;
                         for (id, (slug, name)) in pending_meta.drain() {
                             let diag = TrackerSearchDiagnostic {
                                 skipped: false,
@@ -557,6 +562,22 @@ impl SearchEngine {
         rx
     }
 
+    /// Эффективный дедлайн одного трекера: для настроенного шлюза браузерное
+    /// решение challenge занимает десятки секунд, поэтому бюджет не меньше
+    /// `timeout_secs` трекера; для остальных — общий дедлайн поиска.
+    fn effective_tracker_deadline(&self, tracker: &TrackerConfig) -> Duration {
+        if tracker
+            .external_gateway_url
+            .as_deref()
+            .is_some_and(|v| !v.trim().is_empty())
+        {
+            self.search_deadline
+                .max(Duration::from_secs(tracker.timeout_secs))
+        } else {
+            self.search_deadline
+        }
+    }
+
     async fn execute_parallel_search(
         self: &Arc<Self>,
         req: &SearchRequest,
@@ -581,6 +602,11 @@ impl SearchEngine {
             };
         }
 
+        let overall_deadline = selected
+            .iter()
+            .map(|t| self.effective_tracker_deadline(t))
+            .max()
+            .unwrap_or(self.search_deadline);
         let mut pending_meta: HashMap<u32, (String, String)> =
             HashMap::with_capacity(selected.len());
         let mut join_set = JoinSet::new();
@@ -600,8 +626,7 @@ impl SearchEngine {
         let mut diagnostics = Vec::new();
         let mut partial = false;
 
-        let deadline_sleep =
-            tokio::time::sleep(self.search_deadline.saturating_sub(started.elapsed()));
+        let deadline_sleep = tokio::time::sleep(overall_deadline.saturating_sub(started.elapsed()));
         tokio::pin!(deadline_sleep);
 
         loop {
@@ -623,7 +648,7 @@ impl SearchEngine {
                     partial |= !pending_meta.is_empty();
                     join_set.abort_all();
                     let elapsed = started.elapsed().as_millis() as u64;
-                    let deadline_ms = self.search_deadline.as_millis() as u64;
+                    let deadline_ms = overall_deadline.as_millis() as u64;
                     for (id, (slug, name)) in pending_meta.drain() {
                         let msg = format!("Search deadline exceeded ({deadline_ms}ms)");
                         self.record_failure(
@@ -819,13 +844,7 @@ impl SearchEngine {
         // Трекер с настроенным шлюзом: браузерное решение challenge занимает
         // десятки секунд и не укладывается в общий дедлайн поиска (15с).
         // Для таких трекеров бюджет поиска — как минимум timeout трекера.
-        let deadline_secs = if auth.gateway_url.is_some() {
-            self.search_deadline
-                .max(Duration::from_secs(tracker.timeout_secs))
-        } else {
-            self.search_deadline
-        };
-        auth.deadline = Some(search_started + deadline_secs);
+        auth.deadline = Some(search_started + self.effective_tracker_deadline(&tracker));
         let mut best_err = TransportError::new(AccessState::NetworkError, "No mirrors configured");
         let mut failure_stage = "search";
         let mut best_mirror: Option<String> = tracker.mirrors.first().cloned();
