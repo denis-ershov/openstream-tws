@@ -573,6 +573,7 @@ impl SearchEngine {
         {
             self.search_deadline
                 .max(Duration::from_secs(tracker.timeout_secs))
+                .max(Duration::from_secs(120))
         } else {
             self.search_deadline
         }
@@ -885,7 +886,7 @@ impl SearchEngine {
                         auth.cookie = Some(cookie.clone());
                         let _ = self
                             .store
-                            .save_session(&tracker, &cookie, None, false)
+                            .save_session(&tracker, &cookie, auth.user_agent.as_deref(), false)
                             .await;
                     }
                     Ok(None) => {}
@@ -925,7 +926,12 @@ impl SearchEngine {
                             auth.cookie = Some(new_cookie.clone());
                             let _ = self
                                 .store
-                                .save_session(&tracker, &new_cookie, None, false)
+                                .save_session(
+                                    &tracker,
+                                    &new_cookie,
+                                    auth.user_agent.as_deref(),
+                                    false,
+                                )
                                 .await;
                             self.push_log(
                                 "info",
@@ -1179,7 +1185,7 @@ impl SearchEngine {
                         auth.cookie = Some(cookie.clone());
                         let _ = self
                             .store
-                            .save_session(&tracker, &cookie, None, false)
+                            .save_session(&tracker, &cookie, auth.user_agent.as_deref(), false)
                             .await;
                     }
                     Ok(None) => {}
@@ -1217,7 +1223,12 @@ impl SearchEngine {
                             auth.cookie = Some(new_cookie.clone());
                             let _ = self
                                 .store
-                                .save_session(&tracker, &new_cookie, None, false)
+                                .save_session(
+                                    &tracker,
+                                    &new_cookie,
+                                    auth.user_agent.as_deref(),
+                                    false,
+                                )
                                 .await;
                             self.acquire_rate_limit(tracker.id, tracker.rate_limit_per_min)
                                 .await;
@@ -1644,7 +1655,7 @@ impl SearchEngine {
                 GatewayMethod::Get,
                 &target,
                 auth.cookie.as_deref(),
-                tracker.timeout_secs,
+                90,
             )
             .await;
             match attempt {
@@ -1668,11 +1679,13 @@ impl SearchEngine {
             return false;
         };
         let merged = merge_cookie_headers(auth.cookie.as_deref(), &fresh);
-        auth.cookie = Some(merged.clone());
-        auth.record_refreshed_cookie(merged);
+        auth.cookie = Some(merged);
+        // Refreshed-cookie в auth не пишем: сессия после логина сохраняется
+        // вызывающим кодом из возвращённой login_once cookie (уже с
+        // подмешанным cf_clearance), а seeded-значение без сессии могло бы
+        // её перезатереть в success-ветке поиска.
         if let Some(ua) = resp.user_agent.clone() {
-            auth.user_agent = Some(ua.clone());
-            auth.record_refreshed_user_agent(ua);
+            auth.user_agent = Some(ua);
         }
         auth.record_gateway(started.elapsed(), true);
         self.push_log(
