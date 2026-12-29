@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-29 · v1.1.13 · Seed-clearance для Kinozal через browse.php и сохранение clearance в сессии
+
+- Изменённые файлы: `Cargo.toml`, `Cargo.lock`, `src/engine.rs`, `docs/CHANGELOG.md`.
+- **Seed по двум кандидатам:** главная страница Kinozal clearance не выдаёт (cookie появляется только на challenged `browse.php`, проверено на проде через Byparr). `seed_gateway_clearance` теперь пробует базовый URL зеркала, затем `<mirror>/browse.php`, и берёт первый ответ с `cf_clearance`.
+- **Clearance сохраняется в возвращаемой сессии:** после успешного seed-повтора логина пара `cf_clearance` подмешивается (`merge_cookie_headers`) в cookie, которую `login_once` возвращает вызывающему коду, — иначе сессия сохранялась без clearance, и следующий прямой запрос снова упирался в CF. Для RuTracker перенос clearance в прямой клиент по-прежнему не проходит fingerprint-проверку Cloudflare (проверено на проде) — там нужен импорт сессии вручную; для Kinozal прямой логин с browse-clearance проходит (200 на проде).
+- **Совместимость и откат:** схема данных не меняется. Откат — образ v1.1.12.
+
 ## 2026-12-29 · v1.1.12 · Внешний дедлайн параллельного поиска учитывает трекеры со шлюзом
 
 - Изменённые файлы: `Cargo.toml`, `Cargo.lock`, `src/engine.rs`, `docs/CHANGELOG.md`.

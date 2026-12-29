@@ -19,7 +19,7 @@ use crate::storage::StateStore;
 use crate::trackers::declarative::DeclarativeTrackerSpec;
 use crate::trackers::{
     TrackerAdapter, TrackerAuthContext, adapter_for_slug, capabilities_for_slug,
-    ensure_allowed_download_host, merge_cookie_headers,
+    clearance_cookie_pair, ensure_allowed_download_host, merge_cookie_headers,
 };
 use crate::transport::gateway::{GatewayMethod, send_via_gateway};
 use crate::transport::{
@@ -1546,7 +1546,8 @@ impl SearchEngine {
         tracker: &TrackerConfig,
         auth: &mut TrackerAuthContext,
     ) -> anyhow::Result<Option<String>> {
-        let cookie = match self
+        let mut seeded = false;
+        let mut cookie = match self
             .login_attempt(adapter, client, mirror, tracker, auth, true)
             .await
         {
@@ -1562,10 +1563,22 @@ impl SearchEngine {
                 {
                     return Err(err);
                 }
+                seeded = true;
                 self.login_attempt(adapter, client, mirror, tracker, auth, false)
                     .await?
             }
         };
+        // Сохранить seeded clearance в возвращаемой сессии: иначе вызывающий
+        // код перезапишет auth.cookie только сессионной cookie логина, и
+        // следующий прямой запрос снова упрётся в CF.
+        if seeded
+            && let Some(pair) = clearance_cookie_pair(auth.cookie.as_deref())
+            && cookie
+                .as_deref()
+                .is_none_or(|c| !c.contains("cf_clearance="))
+        {
+            cookie = Some(merge_cookie_headers(cookie.as_deref(), &pair));
+        }
         if tracker.requires_auth && cookie.as_deref().is_none_or(|v| v.trim().is_empty()) {
             return Err(TransportError::new(
                 AccessState::AuthenticationRequired,
@@ -1619,21 +1632,38 @@ impl SearchEngine {
             return false;
         };
         let started = Instant::now();
-        let Ok(resp) = send_via_gateway(
-            &auth.gateway_policy,
-            &gw_url,
-            auth.gateway_token.as_deref(),
-            GatewayMethod::Get,
-            mirror,
-            auth.cookie.as_deref(),
-            tracker.timeout_secs,
-        )
-        .await
-        else {
+        // Главная страница может не выдавать clearance (Kinozal: cookie
+        // появляется только на challenged browse.php) — пробуем и её.
+        let browse_url = format!("{}/browse.php", mirror.trim_end_matches('/'));
+        let mut resp = None;
+        for target in [mirror.to_string(), browse_url] {
+            let attempt = send_via_gateway(
+                &auth.gateway_policy,
+                &gw_url,
+                auth.gateway_token.as_deref(),
+                GatewayMethod::Get,
+                &target,
+                auth.cookie.as_deref(),
+                tracker.timeout_secs,
+            )
+            .await;
+            match attempt {
+                Ok(r)
+                    if r.cookies
+                        .as_deref()
+                        .is_some_and(|c| c.contains("cf_clearance=")) =>
+                {
+                    resp = Some(r);
+                    break;
+                }
+                _ => continue,
+            }
+        }
+        let Some(resp) = resp else {
             auth.record_gateway(started.elapsed(), false);
             return false;
         };
-        let Some(fresh) = resp.cookies.filter(|c| c.contains("cf_clearance=")) else {
+        let Some(fresh) = resp.cookies.clone().filter(|c| c.contains("cf_clearance=")) else {
             auth.record_gateway(started.elapsed(), false);
             return false;
         };
