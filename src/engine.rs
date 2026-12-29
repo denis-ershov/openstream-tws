@@ -1643,11 +1643,18 @@ impl SearchEngine {
             return false;
         };
         let started = Instant::now();
-        // Главная страница может не выдавать clearance (Kinozal: cookie
-        // появляется только на challenged browse.php) — пробуем и её.
+        // Кандидаты seed-URL: Kinozal главная страница clearance не выдаёт
+        // (cookie появляется только на challenged browse.php), а её решение
+        // браузером занимает десятки секунд — для него только browse.php.
+        // Остальным трекерам достаточно базового зеркала.
         let browse_url = format!("{}/browse.php", mirror.trim_end_matches('/'));
+        let candidates: Vec<String> = if tracker.slug == "kinozal" {
+            vec![browse_url]
+        } else {
+            vec![mirror.to_string()]
+        };
         let mut resp = None;
-        for target in [mirror.to_string(), browse_url] {
+        for target in candidates {
             let attempt = send_via_gateway(
                 &auth.gateway_policy,
                 &gw_url,
