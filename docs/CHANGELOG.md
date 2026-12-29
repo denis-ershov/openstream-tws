@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-29 · v1.1.9 · Пропуск не-IMDb трекеров на `imdbId`-only запросах, быстрый возврат при локальном rate-limit и кириллические метки озвучек RuTor
+
+- Изменённые файлы: `Cargo.toml`, `Cargo.lock`, `crates/openstream-release-parser/src/lib.rs`, `src/engine.rs`, `src/storage.rs`, `docs/ARCHITECTURE.md`, `docs/CHANGELOG.md`.
+- **Пропуск трекеров без поддержки IMDb при `imdbId`-only поиске (`src/engine.rs`):**
+  - Если приходит запрос с пустым `q` и непустым `imdbId`, трекеры с `capabilities.supports_imdb == false` (`nnmclub`, `bigfangroup`, `kinozal`, `rutracker`, `riperam`, `torrentby`) сразу пропускаются (`skipped: true, ok: true, failure_stage: "unsupported_imdb"`) до `acquire_rate_limit` и HTTP-запросов. Это устраняет выжигание лимитов и 80+ случайных раздач с главной страницы во время батч-сканов AniSync.
+- **Стабильность при батч-сканах и rate limiting (`src/engine.rs`, `src/storage.rs`):**
+  - В `search_once` ожидание локального `governor` rate limiter ограничено `min(remaining, 4s)`: при перегрузке локального лимита трекер быстро возвращает `AccessState::RateLimited` (`retry_after = 5s`) вместо 15-секундного зависания всего запроса (`Истёк общий срок поиска`).
+  - В `default_trackers()` повышен дефолтный `rate_limit_per_min` до `45` для `rutor`, `nnmclub` и `bigfangroup`.
+- **Парсер метаданных (`crates/openstream-release-parser/src/lib.rs`):**
+  - Добавлена поддержка кириллических трекерных меток озвучек RuTor (`| Д |`, `| Р |`, `| Л |`, `| А |`) и латинских (`| P |`, `| L |`, `| A |`) для `audio_types` и `audio_languages: ["ru"]`, а также студии `Смотри Кино`.
+- **Совместимость и откат:** схема SQLite и `state.json` не меняются; откат — возврат образа `v1.1.8`.
+
 ## 2026-12-28 · v1.1.8 · Паузы при недоступности трекеров и диагностика настроек
 
 - Поиск соблюдает оставшееся время после входа и ожидания лимита. После HTTP 503 TWS учитывает Retry-After и приостанавливает следующие попытки. Диагностический автотест пропускает активную паузу без увеличения счётчика ошибок.

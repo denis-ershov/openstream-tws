@@ -686,6 +686,35 @@ impl SearchEngine {
     ) -> (Vec<TrackerRelease>, TrackerSearchDiagnostic) {
         let started = Instant::now();
 
+        // Трекеры без поддержки IMDb не должны получать `imdbId`-only запросы:
+        // иначе они ищут пустую строку, выжигают rate limit и возвращают случайные раздачи с главной.
+        let is_imdb_only = req.query.trim().is_empty()
+            && req
+                .imdb_id
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty());
+        if is_imdb_only && !self.capabilities_for(&tracker.slug).supports_imdb {
+            return (
+                Vec::new(),
+                TrackerSearchDiagnostic {
+                    skipped: true,
+                    indexer_id: tracker.id,
+                    slug: tracker.slug,
+                    name: tracker.name,
+                    ok: true,
+                    access_state: AccessState::Available,
+                    http_status: None,
+                    latency_ms: 0,
+                    count: 0,
+                    error: Some("IMDb-only search is not supported by this tracker".to_string()),
+                    mirror: None,
+                    via_gateway: false,
+                    gateway: Default::default(),
+                    failure_stage: Some("unsupported_imdb"),
+                },
+            );
+        }
+
         // Cooldown check (Circuit Breaker, 429 Retry-After или ручная пауза после капчи/авторизации).
         // `bypass_cache` НЕ обходит cooldown — его может игнорировать только явный админский `ignore_cooldown`.
         if !req.ignore_cooldown
@@ -1423,6 +1452,8 @@ impl SearchEngine {
     }
 
     /// Ожидание лимита и поиск делят один срок с предыдущими этапами.
+    /// Если локальный rate limiter не освобождается за 4с (или остаток срока),
+    /// завершаем попытку быстро с `RateLimited` без 15-секундного зависания всего батча.
     async fn search_once(
         &self,
         adapter: &dyn TrackerAdapter,
@@ -1432,11 +1463,33 @@ impl SearchEngine {
         auth: &TrackerAuthContext,
         req: &SearchRequest,
     ) -> anyhow::Result<Vec<TrackerRelease>> {
-        let attempt = async {
-            self.acquire_rate_limit(tracker.id, tracker.rate_limit_per_min)
-                .await;
-            adapter.search(client, mirror, tracker, auth, req).await
+        let rl_budget = match auth.deadline {
+            Some(deadline) => deadline
+                .saturating_duration_since(Instant::now())
+                .saturating_sub(Duration::from_millis(250))
+                .min(Duration::from_secs(4)),
+            None => Duration::from_secs(4),
         };
+        if rl_budget.is_zero()
+            || tokio::time::timeout(
+                rl_budget,
+                self.acquire_rate_limit(tracker.id, tracker.rate_limit_per_min),
+            )
+            .await
+            .is_err()
+        {
+            return Err(TransportError::new(
+                AccessState::RateLimited,
+                format!(
+                    "{} локальный лимит ({} req/min) временно перегружен",
+                    tracker.name, tracker.rate_limit_per_min
+                ),
+            )
+            .with_retry_after(5)
+            .into());
+        }
+
+        let attempt = adapter.search(client, mirror, tracker, auth, req);
         let Some(deadline) = auth.deadline else {
             return attempt.await;
         };
@@ -1944,5 +1997,34 @@ mod tests {
         let mut diff_cat = base.clone();
         diff_cat.categories = vec![5070];
         assert_ne!(build_cache_key(&base), build_cache_key(&diff_cat));
+    }
+
+    #[tokio::test]
+    async fn skips_non_imdb_trackers_on_imdb_only_queries() {
+        let (engine, dir) = test_engine();
+        // NNMClub (#2) и BigFANGroup (#3) имеют supports_imdb = false
+        let outcome = engine
+            .search(SearchRequest {
+                query: String::new(),
+                imdb_id: Some("tt1234567".to_string()),
+                categories: Vec::new(),
+                indexer_ids: Some(vec![2, 3]),
+                include_disabled: false,
+                ignore_cooldown: false,
+                limit: 50,
+                bypass_cache: true,
+            })
+            .await;
+
+        assert!(!outcome.partial);
+        assert!(outcome.releases.is_empty());
+        assert_eq!(outcome.diagnostics.len(), 2);
+        for d in &outcome.diagnostics {
+            assert!(d.ok);
+            assert!(d.skipped);
+            assert_eq!(d.failure_stage, Some("unsupported_imdb"));
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

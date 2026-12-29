@@ -593,24 +593,50 @@ fn extract_release_group(title: &str) -> Option<String> {
     None
 }
 
+fn has_ru_tracker_dub_tag(lower: &str) -> bool {
+    lower.contains("| d |")
+        || lower.contains("| d|")
+        || lower.contains("| д |")
+        || lower.contains("| д|")
+        || lower.contains("/ дб /")
+}
+
+fn has_ru_tracker_mvo_tag(lower: &str) -> bool {
+    lower.contains("| m |")
+        || lower.contains("| m|")
+        || lower.contains("| p |")
+        || lower.contains("| p|")
+        || lower.contains("| р |")
+        || lower.contains("| р|")
+        || lower.contains("| l |")
+        || lower.contains("| l|")
+        || lower.contains("| л |")
+        || lower.contains("| л|")
+}
+
+fn has_ru_tracker_avo_tag(lower: &str) -> bool {
+    lower.contains("| a |")
+        || lower.contains("| a|")
+        || lower.contains("| а |")
+        || lower.contains("| а|")
+}
+
 fn extract_audio_types(lower: &str) -> Vec<String> {
     let mut out = Vec::new();
     if lower.contains("dub")
         || lower.contains("дубляж")
         || lower.contains("дублирован")
-        || lower.contains("| d |")
-        || lower.contains("| d|")
-        || lower.contains("/ дб /")
+        || has_ru_tracker_dub_tag(lower)
     {
         push_unique(&mut out, "DUB");
     }
-    if lower.contains("mvo") || lower.contains("многоголос") || lower.contains("| m |") {
+    if lower.contains("mvo") || lower.contains("многоголос") || has_ru_tracker_mvo_tag(lower) {
         push_unique(&mut out, "MVO");
     }
     if lower.contains("dvo") || lower.contains("двухголос") {
         push_unique(&mut out, "DVO");
     }
-    if lower.contains("avo") || lower.contains("авторск") {
+    if lower.contains("avo") || lower.contains("авторск") || has_ru_tracker_avo_tag(lower) {
         push_unique(&mut out, "AVO");
     }
     if lower.contains("original") || lower.contains("оригинал") {
@@ -657,6 +683,7 @@ fn extract_studios(lower: &str) -> Vec<String> {
         ("linefilm", "LineFilm"),
         ("dream cast", "Dream Cast"),
         ("anistar", "AniStar"),
+        ("смотри кино", "Смотри Кино"),
     ];
 
     let mut out = Vec::new();
@@ -675,6 +702,9 @@ fn extract_audio_languages(lower: &str, studios: &[String]) -> Vec<String> {
         || lower.contains("дубляж")
         || lower.contains("многоголос")
         || lower.contains("двухголос")
+        || has_ru_tracker_dub_tag(lower)
+        || has_ru_tracker_mvo_tag(lower)
+        || has_ru_tracker_avo_tag(lower)
         || !studios.is_empty()
     {
         push_unique(&mut out, "ru");
@@ -813,5 +843,20 @@ mod tests {
         assert!(!m.is_video);
         let ost = parse_release_metadata("Dune Soundtrack [FLAC, Lossless]");
         assert!(!ost.is_video);
+    }
+
+    #[test]
+    fn parses_cyrillic_rutor_voice_tags_and_smotri_kino() {
+        let title =
+            "Знакомство с Факерами: Новая глава / Focker In-Law (2026) WEBRip 1080p | Р | Смотри Кино";
+        let m = parse_release_metadata(title);
+        assert!(m.is_video);
+        assert!(m.audio_types.contains(&"MVO".to_string()));
+        assert!(m.audio_languages.contains(&"ru".to_string()));
+        assert!(m.studios.contains(&"Смотри Кино".to_string()));
+
+        let dub_cyr = parse_release_metadata("Фильм (2026) WEB-DL 1080p | Д |");
+        assert!(dub_cyr.audio_types.contains(&"DUB".to_string()));
+        assert!(dub_cyr.audio_languages.contains(&"ru".to_string()));
     }
 }
