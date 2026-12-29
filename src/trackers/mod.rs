@@ -340,6 +340,7 @@ async fn checked_fallback(
     url: &str,
     cfg: &TrackerConfig,
     auth: &TrackerAuthContext,
+    direct_retry: Option<(&Client, TrackerEncoding)>,
     mut direct: TransportError,
 ) -> anyhow::Result<String> {
     let remaining = auth.deadline.map(|d| {
@@ -380,13 +381,65 @@ async fn checked_fallback(
         request.await
     };
     let failure = match response {
-        Ok(gw) => match validate_gateway_html(gw, cfg, auth) {
-            Ok(html) => {
-                auth.record_gateway(started.elapsed(), true);
-                return Ok(html);
+        Ok(gw) => {
+            let gw_clearance = clearance_cookie_pair(gw.cookies.as_deref());
+            let gw_ua = gw.user_agent.clone();
+            match validate_gateway_html(gw, cfg, auth) {
+                Ok(html) => {
+                    auth.record_gateway(started.elapsed(), true);
+                    return Ok(html);
+                }
+                Err(err) => {
+                    let te = TransportError::from_anyhow(&err);
+                    // Cookie-less шлюзы (например, Byparr) не принимают входящие cookies
+                    // (bb_session/uid), но возвращают валидный `cf_clearance` + UA.
+                    // Если у трекера уже есть сохранённая сессия/ручная cookie, пробуем
+                    // один прямой GET с подмешанным clearance и UA браузера шлюза.
+                    if let Some((client, encoding)) = direct_retry
+                        && let Some(clearance) = gw_clearance
+                        && auth.cookie.is_some()
+                        && matches!(
+                            te.state,
+                            AccessState::SessionExpired
+                                | AccessState::CaptchaRequired
+                                | AccessState::AuthenticationRequired
+                        )
+                    {
+                        let mut retry_auth = auth.clone();
+                        retry_auth.cookie =
+                            Some(merge_cookie_headers(auth.cookie.as_deref(), &clearance));
+                        if let Some(ref ua) = gw_ua {
+                            retry_auth.user_agent = Some(ua.clone());
+                        }
+                        if let Ok(resp) = client
+                            .get(url)
+                            .headers(auth_headers(&retry_auth))
+                            .send()
+                            .await
+                        {
+                            match fetch_html_checked(resp, cfg, encoding).await {
+                                Ok(html) => {
+                                    auth.record_refreshed_cookie(clearance);
+                                    if let Some(ua) = gw_ua {
+                                        auth.record_refreshed_user_agent(ua);
+                                    }
+                                    auth.record_gateway(started.elapsed(), true);
+                                    return Ok(html);
+                                }
+                                Err(retry_err) => {
+                                    let retry_te = TransportError::from_anyhow(&retry_err);
+                                    if retry_te.state == AccessState::SessionExpired {
+                                        auth.record_gateway(started.elapsed(), true);
+                                        return Err(retry_err);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    te
+                }
             }
-            Err(err) => TransportError::from_anyhow(&err),
-        },
+        }
         Err(err) => err,
     };
     auth.record_gateway(started.elapsed(), false);
@@ -447,6 +500,7 @@ pub async fn transport_get_html(
                     url,
                     cfg,
                     auth,
+                    Some((client, encoding)),
                     TransportError::from_anyhow(&err),
                 )
                 .await;
@@ -496,6 +550,7 @@ pub async fn transport_post_form_html(
                     url,
                     cfg,
                     auth,
+                    None,
                     TransportError::from_anyhow(&err),
                 )
                 .await;
@@ -850,7 +905,8 @@ mod tests {
                     "https://example.org",
                     &cfg,
                     &auth,
-                    err
+                    None,
+                    err,
                 )
                 .await
                 .is_err()

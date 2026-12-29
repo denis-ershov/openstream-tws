@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-29 · v1.1.19 · Детекция CAPTCHA на RuTracker и прямой повтор GET с `cf_clearance` после cookie-less шлюза
+
+- Изменённые файлы: `Cargo.toml`, `Cargo.lock`, `src/transport/classifier.rs`, `src/trackers/mod.rs`, `docs/ARCHITECTURE.md`, `docs/CHANGELOG.md`.
+- **Точная диагностика CAPTCHA на RuTracker (`src/transport/classifier.rs`):** страница входа RuTracker с `cap_sid` теперь классифицируется как `AccessState::CaptchaRequired` (с рекомендацией импортировать `bb_session` из браузера), а не маскируется под `SessionExpired` из-за наличия поля `login_username`.
+- **Поддержка cookie-less шлюзов (Byparr) для трекеров с ручной/сохранённой сессией (`src/trackers/mod.rs`):** Byparr не принимает входящие cookies (`bb_session`/`uid`), поэтому при fallback-запросе на `tracker.php` возвращает страницу логина, но при этом отдаёт валидные `cf_clearance` и `userAgent`. В `checked_fallback` добавлен 1 прямой GET-повтор с `merge_cookie_headers(auth.cookie, cf_clearance)` и UA браузера шлюза: при успехе возвращается реальная выдача, а `cf_clearance` + UA сохраняются для последующих прямых запросов без шлюза.
+- **Совместимость и откат:** схема данных и HTTP API не меняются. Откат — образ `v1.1.18`.
+
 ## 2026-12-29 · v1.1.18 · Исправление пустой выдачи Kinozal, seed RuTracker через `/forum/login.php` и сериализация логина
 
 - Изменённые файлы: `Cargo.toml`, `Cargo.lock`, `src/trackers/kinozal.rs`, `src/engine.rs`, `docs/ARCHITECTURE.md`, `docs/CHANGELOG.md`.

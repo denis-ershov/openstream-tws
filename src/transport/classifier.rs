@@ -268,7 +268,17 @@ pub fn classify_html_body(
         );
     }
 
-    // 2. Детекторы протухших сессий для трекеров с авторизацией
+    // 2. Детекторы протухших сессий и капчи для трекеров с авторизацией
+    if tracker_slug == "rutracker" && html.contains("cap_sid") && !html.contains("tor-tbl") {
+        return Some(
+            TransportError::new(
+                AccessState::CaptchaRequired,
+                "RuTracker запрашивает CAPTCHA при входе — импортируйте cookie bb_session из браузера",
+            )
+            .with_status(200),
+        );
+    }
+
     if tracker_slug == "rutracker" && html.contains("login_username") && !html.contains("tor-tbl") {
         return Some(
             TransportError::new(
@@ -445,6 +455,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(rt.state, AccessState::SessionExpired);
+
+        let rt_cap = classify_html_body(
+            "rutracker",
+            "RuTracker.org",
+            "<form><input name=\"login_username\"><input name=\"cap_sid\" value=\"123\"></form>",
+            true,
+        )
+        .unwrap();
+        assert_eq!(rt_cap.state, AccessState::CaptchaRequired);
 
         let tb = classify_html_body(
             "torrentby",
