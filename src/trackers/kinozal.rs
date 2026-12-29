@@ -83,6 +83,9 @@ fn checked_results(
         && ![
             "ничего не найдено",
             "нет раздач",
+            "нет активных раздач",
+            "найдено 0 раздач",
+            "уточните параметры поиска",
             "поиск не дал результатов",
             "не найдено",
         ]
@@ -326,11 +329,16 @@ mod tests {
     fn empty_results_are_distinct_from_unknown_markup() {
         let cfg = default_trackers(12).remove(3);
         assert!(checked_results("<html>error</html>", "https://example.org", &cfg).is_err());
-        assert!(
-            checked_results("Ничего не найдено", "https://example.org", &cfg)
-                .unwrap()
-                .is_empty()
-        );
+        for empty_html in [
+            "Ничего не найдено",
+            "Найдено 0 раздач. Нет активных раздач, приносим извинения. Пожалуйста, уточните параметры поиска",
+        ] {
+            assert!(
+                checked_results(empty_html, "https://example.org", &cfg)
+                    .unwrap()
+                    .is_empty()
+            );
+        }
     }
 
     #[test]

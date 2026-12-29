@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-29 · v1.1.18 · Исправление пустой выдачи Kinozal, seed RuTracker через `/forum/login.php` и сериализация логина
+
+- Изменённые файлы: `Cargo.toml`, `Cargo.lock`, `src/trackers/kinozal.rs`, `src/engine.rs`, `docs/ARCHITECTURE.md`, `docs/CHANGELOG.md`.
+- **Kinozal — распознавание пустой выдачи (`src/trackers/kinozal.rs`):** реальная страница пустых результатов на `kinozal.me` содержит текст «Найдено 0 раздач / Нет активных раздач, приносим извинения. Пожалуйста, уточните параметры поиска», который раньше не совпадал с маркерами и ошибочно возвращал `ParseError` (`Kinozal вернул неизвестную разметку`). Добавлены маркеры `"найдено 0 раздач"`, `"нет активных раздач"`, `"уточните параметры поиска"` и регрессионный unit-тест.
+- **RuTracker — seed `cf_clearance` через `/forum/login.php` (`src/engine.rs`):** на проде подтверждено, что `cf_clearance`, полученный через корень `https://rutracker.org`, отклоняется Cloudflare при прямом POST на `/forum/login.php` (`HTTP 403`), тогда как seed через `<mirror>/forum/login.php` проходит прямой POST логина (`HTTP 200`). `seed_gateway_clearance` теперь использует `/forum/login.php` для RuTracker (аналогично `/browse.php` для Kinozal).
+- **Сериализация логина и сохранение сессии (`src/engine.rs`):**
+  - Добавлен per-tracker `Mutex` (`login_locks`) вокруг `login_once_inner` с перепроверкой свежей сессии из `StateStore` после захвата лока: при батч-сканах в External Gateway (Byparr) уходит только один браузерный запрос на трекер, а параллельные запросы подхватывают сохранённую сессию+UA вместо шторма в Byparr.
+  - В ручном перелогине `relogin_tracker` теперь сохраняется `auth.user_agent.as_deref()` (ранее передавалось `None`).
+  - При обновлении cookies через gateway fallback (`search_single_tracker`, `poll_tracker_latest_catchup`) новые cookies сливаются с текущими через `merge_cookie_headers`, а `build_auth_context` подмешивает `cf_clearance` из `session_cookie_enc` к ручной cookie, если в ней его нет.
+- **Совместимость и откат:** схема данных и HTTP API не меняются. Откат — образ `v1.1.17`.
+
 ## 2026-12-29 · Проектный AGENTS.md для AI-агентов
 
 - Изменённые файлы: `AGENTS.md`, `docs/CHANGELOG.md`.

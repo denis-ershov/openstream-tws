@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 use governor::{Quota, RateLimiter, clock::DefaultClock, state::InMemoryState, state::NotKeyed};
 use moka::future::Cache;
-use tokio::sync::{RwLock, Semaphore, broadcast, mpsc};
+use tokio::sync::{Mutex, RwLock, Semaphore, broadcast, mpsc};
 use tokio::task::JoinSet;
 
 use crate::history::{ReleaseHistoryStore, normalize_listing_guid};
@@ -107,6 +107,7 @@ pub struct SearchEngine {
     inflight: Arc<StdMutex<HashMap<String, broadcast::Sender<SearchOutcome>>>>,
     circuits: RwLock<HashMap<u32, CircuitState>>,
     limiters: RwLock<HashMap<u32, (u32, Arc<DirectLimiter>)>>,
+    login_locks: RwLock<HashMap<u32, Arc<Mutex<()>>>>,
     client_pool: ClientPool,
     concurrency_limit: Arc<Semaphore>,
     search_deadline: Duration,
@@ -168,6 +169,7 @@ impl SearchEngine {
             inflight: Arc::new(StdMutex::new(HashMap::new())),
             circuits: RwLock::new(HashMap::new()),
             limiters: RwLock::new(HashMap::new()),
+            login_locks: RwLock::new(HashMap::new()),
             client_pool: ClientPool::new(),
             concurrency_limit: Arc::new(Semaphore::new(max_concurrency.clamp(1, 32))),
             search_deadline: Duration::from_millis(search_deadline_ms.clamp(2_000, 60_000)),
@@ -964,10 +966,14 @@ impl SearchEngine {
                     let latency = started.elapsed().as_millis() as u64;
                     let used_gw = auth.used_gateway();
                     if let Some(fresh_cookie) = auth.take_refreshed_cookie() {
-                        let fresh_ua = auth.take_refreshed_user_agent();
+                        let merged_cookie =
+                            merge_cookie_headers(auth.cookie.as_deref(), &fresh_cookie);
+                        let fresh_ua = auth
+                            .take_refreshed_user_agent()
+                            .or_else(|| auth.user_agent.clone());
                         let _ = self
                             .store
-                            .save_session(&tracker, &fresh_cookie, fresh_ua.as_deref(), false)
+                            .save_session(&tracker, &merged_cookie, fresh_ua.as_deref(), false)
                             .await;
                         self.push_log(
                             "info",
@@ -1312,10 +1318,14 @@ impl SearchEngine {
                     let latency = started.elapsed().as_millis() as u64;
                     let used_gw = auth.used_gateway();
                     if let Some(fresh_cookie) = auth.take_refreshed_cookie() {
-                        let fresh_ua = auth.take_refreshed_user_agent();
+                        let merged_cookie =
+                            merge_cookie_headers(auth.cookie.as_deref(), &fresh_cookie);
+                        let fresh_ua = auth
+                            .take_refreshed_user_agent()
+                            .or_else(|| auth.user_agent.clone());
                         let _ = self
                             .store
-                            .save_session(&tracker, &fresh_cookie, fresh_ua.as_deref(), false)
+                            .save_session(&tracker, &merged_cookie, fresh_ua.as_deref(), false)
                             .await;
                     }
                     if let Some(err) = &page_error {
@@ -1418,12 +1428,19 @@ impl SearchEngine {
         let mut last_err = anyhow::anyhow!("No mirrors configured");
         for mirror in tracker.permitted_mirrors() {
             match self
-                .login_once(adapter.as_ref(), &client, mirror, &tracker, &mut auth)
+                .login_once_inner(
+                    adapter.as_ref(),
+                    &client,
+                    mirror,
+                    &tracker,
+                    &mut auth,
+                    false,
+                )
                 .await
             {
                 Ok(Some(cookie)) => {
                     self.store
-                        .save_session(&tracker, &cookie, None, true)
+                        .save_session(&tracker, &cookie, auth.user_agent.as_deref(), true)
                         .await?;
                     self.reset_circuit(tracker.id).await;
                     self.push_log("info", &tracker.slug, format!("Relogin OK via {mirror}"))
@@ -1542,6 +1559,21 @@ impl SearchEngine {
             .map_err(|_| expired())?
     }
 
+    async fn login_lock(&self, tracker_id: u32) -> Arc<Mutex<()>> {
+        {
+            let guard = self.login_locks.read().await;
+            if let Some(lock) = guard.get(&tracker_id) {
+                return Arc::clone(lock);
+            }
+        }
+        let mut guard = self.login_locks.write().await;
+        Arc::clone(
+            guard
+                .entry(tracker_id)
+                .or_insert_with(|| Arc::new(Mutex::new(()))),
+        )
+    }
+
     /// Одна попытка входа. Ограничение частоты и запрос входят в бюджет поиска.
     /// Если прямой логин упёрся в anti-bot challenge и у трекера настроен
     /// доверенный External Gateway, один раз получаем `cf_clearance` (и UA
@@ -1557,6 +1589,39 @@ impl SearchEngine {
         tracker: &TrackerConfig,
         auth: &mut TrackerAuthContext,
     ) -> anyhow::Result<Option<String>> {
+        self.login_once_inner(adapter, client, mirror, tracker, auth, true)
+            .await
+    }
+
+    async fn login_once_inner(
+        &self,
+        adapter: &dyn TrackerAdapter,
+        client: &reqwest::Client,
+        mirror: &str,
+        tracker: &TrackerConfig,
+        auth: &mut TrackerAuthContext,
+        allow_reuse_fresh_session: bool,
+    ) -> anyhow::Result<Option<String>> {
+        let prev_cookie = auth.cookie.clone();
+        // Сериализуем вход и seed-clearance по трекеру: при параллельном поиске
+        // в Byparr уходит только один браузерный запрос, а остальные потоки
+        // подхватывают уже сохранённую свежую сессию.
+        let lock = self.login_lock(tracker.id).await;
+        let _guard = lock.lock().await;
+
+        if allow_reuse_fresh_session
+            && let Some(latest) = self.store.get_tracker_by_id(tracker.id).await
+            && let Some(stored_session) = self.store.decrypt_opt(&latest.session_cookie_enc)
+            && !stored_session.trim().is_empty()
+            && prev_cookie.as_deref() != Some(stored_session.as_str())
+        {
+            auth.cookie = Some(stored_session.clone());
+            if latest.session_user_agent.is_some() {
+                auth.user_agent = latest.session_user_agent;
+            }
+            return Ok(Some(stored_session));
+        }
+
         let mut seeded = false;
         let mut cookie = match self
             .login_attempt(adapter, client, mirror, tracker, auth, true)
@@ -1596,6 +1661,12 @@ impl SearchEngine {
                 "Сессия не подтверждена",
             )
             .into());
+        }
+        if allow_reuse_fresh_session && let Some(ref fresh) = cookie {
+            let _ = self
+                .store
+                .save_session(tracker, fresh, auth.user_agent.as_deref(), false)
+                .await;
         }
         Ok(cookie)
     }
@@ -1643,15 +1714,16 @@ impl SearchEngine {
             return false;
         };
         let started = Instant::now();
-        // Кандидаты seed-URL: Kinozal главная страница clearance не выдаёт
-        // (cookie появляется только на challenged browse.php), а её решение
-        // браузером занимает десятки секунд — для него только browse.php.
-        // Остальным трекерам достаточно базового зеркала.
-        let browse_url = format!("{}/browse.php", mirror.trim_end_matches('/'));
-        let candidates: Vec<String> = if tracker.slug == "kinozal" {
-            vec![browse_url]
-        } else {
-            vec![mirror.to_string()]
+        // Кандидаты seed-URL:
+        // - Kinozal: главная страница clearance не выдаёт, только challenged browse.php;
+        // - RuTracker: корень домена выдаёт clearance, который отклоняется на /forum/login.php (403),
+        //   а seed через /forum/login.php подтверждённо проходит прямой POST логина (200);
+        // - Остальным трекерам достаточно базового зеркала.
+        let trimmed_mirror = mirror.trim_end_matches('/');
+        let candidates: Vec<String> = match tracker.slug.as_str() {
+            "kinozal" => vec![format!("{trimmed_mirror}/browse.php")],
+            "rutracker" => vec![format!("{trimmed_mirror}/forum/login.php")],
+            _ => vec![mirror.to_string()],
         };
         let mut resp = None;
         for target in candidates {
@@ -1707,11 +1779,25 @@ impl SearchEngine {
     fn build_auth_context(&self, tracker: &TrackerConfig) -> TrackerAuthContext {
         let manual_cookie = self.store.decrypt_opt(&tracker.cookie_enc);
         let session_cookie = self.store.decrypt_opt(&tracker.session_cookie_enc);
+        let effective_cookie = match (manual_cookie, session_cookie) {
+            (Some(manual), Some(session)) => {
+                if let Some(clearance) = clearance_cookie_pair(Some(session.as_str()))
+                    && clearance_cookie_pair(Some(manual.as_str())).is_none()
+                {
+                    Some(merge_cookie_headers(Some(manual.as_str()), &clearance))
+                } else {
+                    Some(manual)
+                }
+            }
+            (Some(manual), None) => Some(manual),
+            (None, Some(session)) => Some(session),
+            (None, None) => None,
+        };
         let gateway_token = self.store.decrypt_opt(&tracker.external_gateway_token_enc);
         TrackerAuthContext::with_user_agent(
             tracker.username.clone(),
             self.store.decrypt_opt(&tracker.password_enc),
-            manual_cookie.or(session_cookie),
+            effective_cookie,
             tracker.session_user_agent.clone(),
             // При повреждённом токене нельзя молча отправлять запрос без авторизации.
             tracker.external_gateway_url.clone().filter(|_| {
