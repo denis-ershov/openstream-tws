@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-29 · Проектный AGENTS.md для AI-агентов
+
+- Изменённые файлы: `AGENTS.md`, `docs/CHANGELOG.md`.
+- Добавлен корневой `AGENTS.md` с проектными инструкциями для AI-агентов: назначение OpenStream TWS, сетевой подсистемы (сессии, классификация ответов, обработка challenge/CAPTCHA, rate-limit, диагностика), принципы работы с защитными механизмами сайтов, quality gates (`cargo fmt`, `cargo clippy`, `cargo test`) и гейт документации. Текст синхронизирован с центральным набором правил `ai-agent-rules/projects/openstream-tws.md`. Поведение приложения не меняется; откат — удалить `AGENTS.md` и эту запись.
+- Документация по архитектуре не обновлялась: изменение затрагивает только инструкции для AI-агентов, а не компоненты, API или поток данных системы.
+
 ## 2026-12-29 · v1.1.17 · Отдельный no-redirect клиент для логинов Kinozal/RuTracker
 
 - Изменённые файлы: `Cargo.toml`, `Cargo.lock`, `src/trackers/mod.rs`, `src/trackers/kinozal.rs`, `src/trackers/rutracker.rs`, `docs/CHANGELOG.md`.
