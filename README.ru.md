@@ -35,13 +35,13 @@
 
 ---
 
-## Ключевые возможности (`v1.1.9`)
+## Ключевые возможности (`v1.1.19`)
 
 - **OpenStream TWS Native API v1 и `openstream-release-parser` v2.0:** отдельный WASM-ready crate разбирает название, год, сезон, диапазоны и абсолютную нумерацию серий аниме, разрешение, источник, кодек, `DynamicRange` (`DV`, `HDR10+`, `HDR`, `SDR` vs `Unknown`), аудиокодеки/каналы, типы озвучек (включая кириллические метки RuTor `| Д |`, `| Р |`, `| Л |`, `| А |`), студии озвучки, субтитры, `PROPER`/`REPACK`/`REMUX` и уверенность парсинга.
 - **Drop-in совместимость:** Prowlarr REST API (`/api/v1/*`, `/{id}/download`), Torznab XML (`/torznab/all/api`, `/torznab/{id}/api`), OpenAPI 3.1 (`/api/tws/v1/openapi.json`) и Prometheus (`/metrics`).
 - **Release Intelligence на SQLite WAL:** раздельные `listingId`, `contentId` (`btih:<infoHash>`), `revision` и структурированный `EpisodeSet` (`{ season, from, to, total }`), инкрементальная лента `GET /api/tws/v1/changes?cursor=...`, `/recent`, `/rss` и SSE Streaming Search (`/api/tws/v1/search/stream`).
 - **Надёжные Webhooks (Transactional Outbox):** задачи доставки пишутся в SQLite (`webhook_deliveries`) в одной транзакции с `release_events` (переживают рестарт без потерь), параллельная доставка, `HMAC-SHA256` (`X-TWS-Signature-256`), backoff, `dead_letter` и ручной retry в админке.
-- **Adaptive Transport & Diagnostics:** `ClientPool`, cancellation-safe Singleflight, memory-weighted Moka cache, пропуск не-IMDb трекеров на `imdbId`-only запросах, per-HTTP `governor` rate limiting с быстрым выходом при перегрузке, `Retry-After` / HTTP 503 cooldowns, авто-перелогин `1×`, мастер импорта Cookie (`Cookie:`, `Copy as cURL`, JSON) и доверенные внутренние шлюзы (`TWS_TRUSTED_GATEWAY_URLS`).
+- **Adaptive Transport & Diagnostics:** `ClientPool`, cancellation-safe Singleflight, memory-weighted Moka cache, пропуск не-IMDb трекеров на `imdbId`-only запросах, per-HTTP `governor` rate limiting с быстрым выходом при перегрузке, `Retry-After` / HTTP 503 cooldowns, сериализованный авто-перелогин `1×` (без шторма параллельных запросов в шлюз), мастер импорта Cookie (`Cookie:`, `Copy as cURL`, JSON), точная классификация CAPTCHA/challenge и доверенные внутренние шлюзы (`TWS_TRUSTED_GATEWAY_URLS`, Byparr / FlareSolverr) с seed `cf_clearance` + `User-Agent`, слиянием cookies и прямым GET-повтором после cookie-less шлюза.
 - **8 встроенных трекеров + Hot-Reload YAML:** `RuTor`, `NoNaMe Club`, `BigFANGroup`, `Kinozal (M)`, `RuTracker.org`, `seleZen`, `RiperAM`, `torrent.by` + встроенный каталог и горячая перезагрузка кастомных YAML-адаптеров без пересборки.
 - **Настраиваемый лёгкий автотест трекеров:** `TrackerAutoTester` (в режиме `search` забирает максимум `1` раздачу с трекера без записи в историю и кэш; режим `diagnose`; авто-перелогин; авто-отключение после N сбоев), а `TrackerFeedEngine` по умолчанию работает только по запросу (`TWS_FEED_INTERVAL_SECS=0`).
 - **AI-интеграция (MCP + WebMCP):** встроенный Streamable HTTP JSON-RPC 2.0 MCP-сервер (`GET`/`POST /mcp`: `tools`, `resources`, `prompts`) и WebMCP.

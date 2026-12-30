@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-30 · Обновление README (EN/RU) к релизу v1.1.19
+
+- Изменённые файлы: `README.md`, `README.ru.md`, `docs/CHANGELOG.md`.
+- Актуализированы `README.md` и `README.ru.md` под `v1.1.19`: описаны сериализация входа по трекеру, seed `cf_clearance` + `User-Agent` через доверенные внутренние шлюзы (Byparr / FlareSolverr), прямой GET-повтор после cookie-less шлюза, расширенный бюджет дедлайна (≥120с) для шлюзных трекеров и классификация CAPTCHA/challenge.
+- Документация по архитектуре не обновлялась: правки касаются только публичных README, архитектура уже актуализирована в `v1.1.19`.
+
 ## 2026-12-29 · v1.1.19 · Детекция CAPTCHA на RuTracker и прямой повтор GET с `cf_clearance` после cookie-less шлюза
 
 - Изменённые файлы: `Cargo.toml`, `Cargo.lock`, `src/transport/classifier.rs`, `src/trackers/mod.rs`, `docs/ARCHITECTURE.md`, `docs/CHANGELOG.md`.
